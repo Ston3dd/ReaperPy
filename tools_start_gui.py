@@ -30,7 +30,7 @@ STEPS = [
      "ZUM ASSISTENTEN", "assist_tab"),
     ("3", "Cheat speichern",
      "Der fertige Cheat liegt im Reiter CHEATS BEARBEITEN. Gib ihm einen Namen, probiere ihn mit TEST AN und "
-     "speichere ihn. Für dein Cheat-Menü exportierst du ihn im Hauptfenster über GOLDHEN-JSON.",
+     "speichere ihn. Für einen Reaper-v1-Client exportierst du ihn im Hauptfenster über SHNEXT EXPORT.",
      "ZU CHEATS BEARBEITEN", "t_cheat"),
 ]
 EXTRAS = [

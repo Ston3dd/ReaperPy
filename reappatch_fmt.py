@@ -9,7 +9,12 @@ Reaper macht daraus selbst eine .ShnExt (dort wird exportiert).  Das Format wurd
     OriginSource: type 11, isStatic true, baseId "0", offset = Adresse (Dezimalzahl)
     Label/OriginTarget: type 11, baseId "", offset 0, Zeilenende CRLF, Code endet mit CRLF
 """
+import copy
 import json
+import os
+from pathlib import Path
+import tempfile
+from uuid import UUID
 
 T_RETURN, T_CODE = 6, 11
 
@@ -36,6 +41,12 @@ def convert(doc):
     """ReaperPy-Dokument (name, author, Variables) -> Reaper-Dokument (dict)."""
     if not isinstance(doc, dict) or not isinstance(doc.get("Variables"), list):
         raise ValueError("Kein Patch-Dokument (Variables fehlt)")
+    variables = doc["Variables"]
+    native = bool(variables) and all(isinstance(v, dict) and "type" in v for v in variables)
+    if native or (not variables and "index" in doc and "isMasterCode" in doc):
+        return copy.deepcopy(doc)
+    if any(isinstance(v, dict) and "type" in v for v in variables):
+        raise ValueError("Typed and simplified variables cannot be mixed")
     out = []
     returns, sources, labels = [], [], []
     for v in doc["Variables"]:
@@ -66,11 +77,17 @@ def convert(doc):
 
 def dumps(doc):
     """-> .ReapPatch-Bytes (UTF-8 ohne BOM, kompaktes JSON wie Reaper)."""
-    return json.dumps(convert(doc), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(convert(doc), separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def doc_from_patch(rp):
     """Geladener Patch (reapatch.ReapPatch, egal welches Quellformat) -> ReaperPy-Dokument fuer convert()."""
+    raw = getattr(rp, "raw", None)
+    if isinstance(raw, dict) and isinstance(raw.get("Variables"), list):
+        variables = raw["Variables"]
+        if ((variables and all(isinstance(v, dict) and "type" in v for v in variables))
+                or (not variables and "index" in raw and "isMasterCode" in raw)):
+            return copy.deepcopy(raw)
     if not rp.origin_source:
         raise ValueError("OriginSource fehlt")
     variables = []
@@ -90,23 +107,93 @@ def _safe_name(name):
     return s or "Patch"
 
 
+def _publish_new(path, data):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".reaperpy-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _dictionary_id(document):
+    try:
+        return UUID(str(document.get("id")))
+    except (ValueError, AttributeError):
+        return None
+
+
+def _copy_dictionaries(rp, document, destination, created):
+    from reapatch import resolve_dictionary
+    variables = [v for v in document["Variables"] if v.get("dicoId") is not None]
+    if not variables:
+        return
+    dictionaries = list(getattr(rp, "dictionaries", []) or [])
+    source = getattr(rp, "path", "")
+    if source:
+        parent = Path(source).absolute().parent
+        for folder in (parent / "Dictionary", parent.parent / "Dictionary"):
+            if folder.is_dir():
+                dictionaries.extend(json.loads(path.read_text(encoding="utf-8-sig"))
+                                    for path in sorted(folder.iterdir())
+                                    if path.is_file() and path.suffix.lower() == ".dico")
+    folder = destination / "Dictionary"
+    folder.mkdir(exist_ok=True)
+    existing = [(path, json.loads(path.read_text(encoding="utf-8-sig")))
+                for path in folder.iterdir() if path.is_file() and path.suffix.lower() == ".dico"]
+    for variable in variables:
+        resolve_dictionary(rp, variable)
+        identity = UUID(str(variable["dicoId"]))
+        dictionary = next(doc for doc in dictionaries if _dictionary_id(doc) == identity)
+        matches = [(path, doc) for path, doc in existing
+                   if _dictionary_id(doc) == identity]
+        if matches:
+            if any(doc != dictionary for _, doc in matches):
+                raise ValueError(f"Destination dictionary {dictionary['Label']} conflicts with this patch")
+            continue
+        path = folder / (str(identity) + ".Dico")
+        data = json.dumps(dictionary, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+        try:
+            _publish_new(path, data)
+        except FileExistsError:
+            if json.loads(path.read_text(encoding="utf-8-sig")) != dictionary:
+                raise ValueError(f"Destination dictionary {dictionary['Label']} conflicts with this patch") from None
+        else:
+            created.append((path, data))
+        existing.append((path, dictionary))
+
+
 def export_patches(patches, dest_dir):
     """Jeden Patch als <Name>.ReapPatch in dest_dir schreiben (nie etwas ueberschreiben).
     -> (geschriebene Dateinamen, [(Patch-Name, Fehlertext)])"""
-    import os
     os.makedirs(dest_dir, exist_ok=True)
+    destination = Path(dest_dir)
     written, failed = [], []
     for rp in patches:
+        created = []
         try:
-            data = dumps(doc_from_patch(rp))
+            document = doc_from_patch(rp)
+            data = dumps(document)
+            _copy_dictionaries(rp, document, destination, created)
+            base = _safe_name(rp.name)
+            fn, i = base + ".ReapPatch", 2
+            while True:
+                try:
+                    _publish_new(destination / fn, data)
+                except FileExistsError:
+                    fn, i = f"{base} ({i}).ReapPatch", i + 1
+                else:
+                    break
         except Exception as e:  # noqa: BLE001
+            for path, payload in reversed(created):
+                if path.exists() and path.read_bytes() == payload:
+                    path.unlink()
             failed.append((getattr(rp, "name", "?"), str(e)))
             continue
-        base = _safe_name(rp.name)
-        fn, i = base + ".ReapPatch", 2
-        while os.path.exists(os.path.join(dest_dir, fn)):
-            fn, i = f"{base} ({i}).ReapPatch", i + 1
-        with open(os.path.join(dest_dir, fn), "wb") as f:
-            f.write(data)
         written.append(fn)
     return written, failed

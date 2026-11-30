@@ -1,4 +1,4 @@
-"""ps5_backend.py – Wrapper um PS5DebugClient."""
+"""ps5_backend.py - Wrapper um PS5DebugClient."""
 import re
 
 import asm_tools
@@ -171,24 +171,21 @@ class PS5Backend:
         cands.sort(key=lambda t: min(abs(t[0] - hook_addr), abs(t[1] - hook_addr)))
         print(f"[cave] {len(cands)} RW-Regionen im ±2GB-Bereich")
 
-        for try_size in (size, 0x2000, 0x1000, 0x800, 0x400, 0x200, 0x100, 0x80):
-            if try_size > size:
+        for start, end, prot in cands[:40]:
+            if end - start < size:
                 continue
-            for start, end, prot in cands[:40]:
-                if end - start < try_size:
-                    continue
-                cave = self._scan_zeros(start, end, try_size)
-                if cave is None:
-                    continue
-                if abs(cave - hook_addr) > LIMIT:
-                    continue
-                print(f"[cave]   Kandidat {cave:#x} ({try_size:#x} B)")
-                try:
-                    self.set_rwx(cave, try_size)
-                    return cave
-                except Exception as e:
-                    print(f"[cave]   set_rwx: {e}")
-                    continue
+            cave = self._scan_zeros(start, end, size)
+            if cave is None:
+                continue
+            if abs(cave - hook_addr) > LIMIT:
+                continue
+            print(f"[cave]   Kandidat {cave:#x} ({size:#x} B)")
+            try:
+                self.set_rwx(cave, size)
+                return cave
+            except Exception as e:
+                print(f"[cave]   set_rwx: {e}")
+                continue
 
         # Fallback: neuen Speicher anfordern - bevorzugt nahe am Hook (rel32-Reichweite)
         for label, fn in (("alloc_hinted", lambda: self.client.allocate_memory_hinted(hook_addr, size)),

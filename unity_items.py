@@ -1015,8 +1015,7 @@ def readme_text(p, project_name):
         "  * Items, die der Spielstand nicht kennt (nicht freigeschaltet/Test-Items), koennen das Spiel zum Absturz",
         "    bringen - im Zweifel erst ein einzelnes Paket ausprobieren.",
         "  * Die Geben-Methode wird mit MethodInfo = 0 aufgerufen (wie bei den meisten Unity-Trainern ueblich).",
-        "  * GoldHEN/etaHEN: Die Dateien sind einfache Hex-Patches; der Export 'alle geladenen Patches -> GoldHEN-JSON'",
-        "    wandelt sie um (BASIS + Eintraege als Checkboxen).",
+        "  * Die Schutzpruefungen dieses Projekts brauchen ReaperPy; SHNEXT v1 kann sie nicht speichern.",
     ]
     for w in p.warnings:
         lines.append("  * " + w)

@@ -16,7 +16,7 @@ Ausgabe: ein Ordner = ein ReaperPy-Projekt.
     _trainer_spec.json                   Beschreibung (zum Erweitern des Projekts und fuer FNAMES PRUEFEN)
     LIESMICH_TRAINER.txt
 Die Dateien sind ganz normale Simple-Patches (nur Hex-Bytes): ReaperPy braucht dafuer weder Keystone noch eine
-Verbindung ausser dem Schreiben, und export_goldhen.py kann sie unveraendert in eine GoldHEN/etaHEN-JSON umwandeln.
+Verbindung ausser dem Schreiben. Ihre Schutzpruefungen brauchen ReaperPy und sind nicht in SHNEXT v1 darstellbar.
 
 Annahmen (am echten Spiel NICHT getestet - die Cave selbst schon, auf einem echten x86-64-Prozessor):
   * Image-Basis und alle Adressen gelten nur fuer DIESE Spielversion.
@@ -987,8 +987,7 @@ def readme_text(p, project_name):
         "  * Am echten Spiel/PS5 nicht getestet. Die Cave wurde auf einem x86-64-Prozessor ausgefuehrt (Register,",
         "    Stack, Schalter, Weiterleitung), aber nicht im Spiel. Vorher speichern.",
         "  * Schalter-Bereich = Null-Stueck am Ende der letzten beschreibbaren Image-Region (Heuristik).",
-        "  * GoldHEN/etaHEN: Die Dateien sind einfache Hex-Patches; der vorhandene Export 'alle geladenen Patches ->",
-        "    GoldHEN-JSON' wandelt sie um (BASIS + Eintraege als Checkboxen).",
+        "  * Die Schutzpruefungen dieses Projekts brauchen ReaperPy; SHNEXT v1 kann sie nicht speichern.",
     ]
     for w in p.warnings:
         lines.append("  * " + w)

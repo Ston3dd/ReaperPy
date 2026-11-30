@@ -1,8 +1,8 @@
 """aes_cbc.py - AES (128/192/256) im CBC-Modus in reinem Python.
 
-Wird nur fuer .mc4-Cheat-Dateien gebraucht (base64 + AES-256-CBC).  Reines Python, damit ReaperPy
-keine zusaetzliche Abhaengigkeit bekommt - eine mc4-Datei ist wenige KB gross, Geschwindigkeit ist
-egal.  Implementierung nach FIPS-197, gegen die 'cryptography'-Bibliothek getestet (tests/).
+Used by legacy SHNEXT export and MC4 import. Pure Python avoids an additional runtime
+dependency. Implementation follows FIPS-197 and is checked against reference vectors
+and, when available, the cryptography library (tests/).
 """
 
 # ---- S-Box / Inverse S-Box aus dem GF(2^8)-Inversen berechnen (statt 512 Konstanten abzutippen) ----

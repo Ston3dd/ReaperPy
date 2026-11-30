@@ -1494,17 +1494,16 @@ EN.update({
     "' wird nicht unterstützt": "' is not supported",
     'Ziel ist kein einfacher Speicher-Operand mit Größenangabe': 'Target is not a simple memory operand with a size prefix',
     'Ziel hat keine 4/8 Byte': 'Target is not 4/8 bytes',
-    'GoldHEN / etaHEN - JSON exportieren': 'GoldHEN / etaHEN - export JSON',
+    'SHNEXT - Reaper v1 exportieren': 'SHNEXT - export Reaper v1',
     'Titel-ID': 'Title ID',
     'Prozess': 'Process',
     'Offset-Basis': 'Offset base',
     'Spielname': 'Game name',
-    'json = GoldHEN/etaHEN   shn = XML-Cheat   mc4 = verschluesseltes SHN': 'json = GoldHEN/etaHEN   shn = XML cheat   mc4 = encrypted SHN',
     'TITEL-ID/VERSION VOM SPIEL': 'TITLE ID/VERSION FROM GAME',
     'Patches (Mehrfachauswahl, Standard: alle)': 'Patches (multi-select, default: all)',
     'EXPORTIEREN ...': 'EXPORT ...',
     'IMPORTIEREN (json/shn/mc4) ...': 'IMPORT (json/shn/mc4) ...',
-    '* = aktuell aktiv (Original-Bytes kommen dann aus defaultValue)': '* = currently active (original bytes then come from defaultValue)',
+    '* = aktuell aktiv; exportiert werden die gespeicherten Definitionen': '* = currently active; authored definitions are exported',
     'Cheat-Dateien': 'Cheat files',
     'Erkannt: ': 'Detected: ',
     'Spiel-Erkennung fehlgeschlagen: ': 'Game detection failed: ',
@@ -2046,3 +2045,18 @@ EN.update({
 from tools_i18n_en_more import EN_MORE  # noqa: E402
 
 EN.update(EN_MORE)
+
+EN.update({
+    'Offline-Export: Definitionen und Werte bleiben erhalten. Signaturen werden nicht im laufenden Spiel geprueft.':
+        'Offline export preserves definitions and values. Signatures are not checked against the running game.',
+    'Offset-Basis der Importdatei (Hex)': 'Import file offset base (hex)',
+    'SHNEXT-Trainer speichern': 'Save SHNEXT trainer',
+    'Kommentar': 'Comment',
+    'Credits (Name oder JSON)': 'Credits (name or JSON)',
+    'Credits: leer = automatisch; Text = ein Autor; mehrere = ["Autor 1", "Autor 2"].':
+        'Credits: blank = automatic; text = one author; multiple = ["Author 1", "Author 2"].',
+    'Trainer-Cover (Referenz)': 'Trainer cover reference',
+    'Kartenbild': 'Card artwork',
+    '  * Die Schutzpruefungen dieses Projekts brauchen ReaperPy; SHNEXT v1 kann sie nicht speichern.':
+        '  * This project requires ReaperPy for its guards; SHNEXT v1 cannot store them.',
+})
