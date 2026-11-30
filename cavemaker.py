@@ -10,7 +10,7 @@ Ablauf
     3. In der Liste etwas wählen (Suche, Kategorie), Wert / Flag eintragen
     4. HINZUFÜGEN: das Tool liest die Original-Bytes live, baut Patch oder Code-Cave und eine Signatur
     5. TEST AN / TEST AUS direkt auf der Konsole, SPEICHERN als .reapproj / .ReapPatch / .json,
-       ALLE EXPORTIEREN als GoldHEN/etaHEN (.json / .shn / .mc4)
+       Trainer exportieren als Original Reaper v1 (.ShnExt)
 
 Was das Tool erzeugt (je nach Auswahl)
     ret      Rückgabewert festlegen        einfacher Patch   mov eax,N / ret
@@ -35,11 +35,11 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 # ReaperPy-Module - werden in init_reaperpy() geladen (Tests setzen sie selbst)
-D = AT = PE = AOB = RP = RF = EG = PB = PRJ = None
+D = AT = PE = AOB = RP = RF = PB = PRJ = None
 
 
 def init_reaperpy():
-    global D, AT, PE, AOB, RP, RF, EG, PB, PRJ
+    global D, AT, PE, AOB, RP, RF, PB, PRJ
     try:
         import il2cpp_dump as _d
         import asm_tools as _at
@@ -47,13 +47,12 @@ def init_reaperpy():
         import aob as _aob
         import reapatch as _rp
         import reappatch_fmt as _rf
-        import export_goldhen as _eg
         import ps5_backend as _pb
         import projects as _prj
     except ImportError as e:
         raise RuntimeError(f"ReaperPy-Module fehlen ({e}). cavemaker.py muss im ReaperPy-Ordner liegen "
                            f"und mit demselben Python gestartet werden wie ReaperPy.") from e
-    D, AT, PE, AOB, RP, RF, EG, PB, PRJ = _d, _at, _pe, _aob, _rp, _rf, _eg, _pb, _prj
+    D, AT, PE, AOB, RP, RF, PB, PRJ = _d, _at, _pe, _aob, _rp, _rf, _pb, _prj
 
 
 # ======================================================================

@@ -51,15 +51,24 @@ def _has_patches(folder: str) -> bool:
     if not folder or not os.path.isdir(folder):
         return False
     for f in os.listdir(folder):
-        if is_patch_file(f):
+        if is_patch_file(f) and os.path.isfile(os.path.join(folder, f)):
             return True
     return False
 
 
 def has_patches(folder: str):
     """Sucht Patch-Dateien – erst direkt, dann in Unterordnern."""
+    if folder and os.path.isfile(folder) and folder.lower().endswith(".projreap"):
+        folder = os.path.dirname(os.path.abspath(folder))
     if not folder or not os.path.isdir(folder):
         return False, None
+
+    native = any(os.path.isfile(os.path.join(folder, name)) and name.lower().endswith(".projreap")
+                 for name in os.listdir(folder))
+    if native:
+        patches = os.path.join(folder, "Patches")
+        if os.path.isdir(patches):
+            return True, patches
 
     # Direkt im Ordner
     if _has_patches(folder):

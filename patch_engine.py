@@ -1,4 +1,4 @@
-"""patch_engine.py – Assembly -> Bytes -> Cave oder Simple-Patch.
+"""patch_engine.py - Assembly -> Bytes -> Cave oder Simple-Patch.
 
 Wichtig:
   - KEIN set_rwx auf Hook-Adressen! ps5debug-NG schreibt via DMAP direkt in
@@ -83,40 +83,51 @@ def _ks_assemble(backend, text, addr):
     return _extract_bytes(backend.assemble(text, addr))
 
 
-def asm_to_bytes(backend, asm, addr):
-    """Assembly-Text -> Bytes. Verträgt Kommentare, Hex-Bytes, db, 'nop x8'.
-    Wirft bei Fehlern eine Meldung mit der betroffenen Zeile."""
-    if not asm or not asm.strip():
-        return b""
-    lines = [l for l in (_clean_line(x) for x in asm.splitlines()) if l]
+def iter_asm_chunks(backend, asm, addr):
+    """Yield (address, assembly text or None for literal bytes, encoded bytes)."""
+    lines = [line for line in map(_clean_line, (asm or "").splitlines()) if line]
     if not lines:
-        return b""
+        return
 
     # Schneller Weg: alles auf einmal (unterstützt Labels)
     if all(_raw_bytes(l) is None for l in lines):
+        source = "\n".join(lines)
         try:
-            return _ks_assemble(backend, "\n".join(lines), addr)
+            data = _ks_assemble(backend, source, addr)
         except Exception:
             pass
+        else:
+            yield addr, source, data
+            return
 
     # Zeile für Zeile
-    out = b""
     for line in lines:
         rb = _raw_bytes(line)
         if rb is not None:
-            out += rb
+            yield addr, None, rb
+            addr += len(rb)
             continue
         try:
-            out += _ks_assemble(backend, line, addr + len(out))
+            data = _ks_assemble(backend, line, addr)
         except Exception as e:
             if ";" in line:  # ';' evtl. als Kommentar gemeint
+                prefix = line.split(";")[0].strip()
                 try:
-                    out += _ks_assemble(backend, line.split(";")[0].strip(), addr + len(out))
-                    continue
+                    data = _ks_assemble(backend, prefix, addr)
                 except Exception:
                     pass
+                else:
+                    yield addr, prefix, data
+                    addr += len(data)
+                    continue
             raise RuntimeError(f"Assembly-Fehler in Zeile {line!r}: {e}")
-    return out
+        yield addr, line, data
+        addr += len(data)
+
+
+def asm_to_bytes(backend, asm, addr):
+    """Assemble a patch source with the runtime's literal-byte and comment rules."""
+    return b"".join(data for _, _, data in iter_asm_chunks(backend, asm, addr))
 
 
 def parse_segments(text, site_addr, image_base):
@@ -345,6 +356,17 @@ def _resolve_rip_tokens(backend, src_lines, cave_base, hook_addr):
     return [_HOOK_REL.sub(_abs, ln) for ln in out]
 
 
+def cave_asm_lines(text):
+    """Yield the assembler statements retained in a ReaperPy cave body."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith((";", "#", "//")):
+            continue
+        line = re.split(r"\s;|\s//", line, maxsplit=1)[0].strip()
+        if line:
+            yield line
+
+
 def assemble_cave(backend, reapatch, cave_base, hook_addr, return_offset):
     """Baut den Cave-Code aus allen Labels zusammen."""
     ext = {"OriginReturn": hook_addr + return_offset}
@@ -354,13 +376,7 @@ def assemble_cave(backend, reapatch, cave_base, hook_addr, return_offset):
     src_lines = []
     for name, asm in labels:
         src_lines.append(f"{name}:")
-        for line in asm.splitlines():
-            line = line.strip()
-            if not line or line.startswith((";", "#", "//")):
-                continue                              # Kommentarzeilen (Keystone kennt kein ';')
-            line = re.split(r"\s;|\s//", line, maxsplit=1)[0].strip()
-            if not line:
-                continue
+        for line in cave_asm_lines(asm):
             for ext_name, ext_addr in ext.items():
                 line = re.sub(r"\b" + re.escape(ext_name) + r"\b",
                               f"{ext_addr:#x}", line)
@@ -561,54 +577,6 @@ def _cave_lines(asm):
     return out
 
 
-def _var_bytes(typ, dv, nv):
-    """Wert einer Variable (aktiver Patch: newValue, sonst defaultValue) als Bytes: Typ 7 = float32, sonst int32."""
-    val = nv if nv is not None else dv
-    if isinstance(val, str):
-        t = val.strip()
-        try:
-            val = int(t, 0)
-        except ValueError:
-            val = float(t or 0)
-    if typ == 7 or isinstance(val, float):
-        return struct.pack("<f", float(val))
-    return struct.pack("<I", int(val) & 0xFFFFFFFF)
-
-
-def _layout_native_cave(backend, rp, cave_base, ext):
-    """Alle Labels hintereinander (Durchfall zwischen Labels bleibt erhalten), danach die Variablen.
-    Sprungziele aendern die Befehlslaenge -> so lange wiederholen, bis die Adressen stabil sind."""
-    items = [(n, _cave_lines(a)) for n, a in rp.labels]
-    vnames = [v[0] for v in rp.variables]
-    addrs = {n: cave_base for n, _ in items}
-    addrs.update({n: cave_base for n in vnames})
-    for _ in range(10):
-        known = dict(ext)
-        known.update(addrs)
-        parts, new, pos = [], {}, cave_base
-        for n, lines in items:
-            new[n] = pos
-            code = _name_sub("\n".join(lines), known)
-            try:
-                b = _extract_bytes(backend.assemble(code + "\n", pos)) if code.strip() else b""
-            except Exception as e:
-                raise RuntimeError(f"Cave-Label '{n}': {e}")
-            parts.append(b)
-            pos += len(b)
-        pad = (-pos) % 8
-        parts.append(b"\x90" * pad)
-        pos += pad
-        for name, typ, dv, nv in rp.variables:
-            new[name] = pos
-            vb = _var_bytes(typ, dv, nv)
-            parts.append(vb)
-            pos += len(vb)
-        if new == addrs:
-            return b"".join(parts), addrs
-        addrs = new
-    raise RuntimeError("Cave-Layout wird nicht stabil (Sprunglaengen schwanken)")
-
-
 def _site_addr(backend, rp, i, main_addr=None):
     """Adresse der i-ten Patch-Stelle: Signatur-Treffer (auch wenn schon gepatcht) oder Basis+Offset."""
     off, dv, _nv = rp.sites()[i]
@@ -631,83 +599,19 @@ def _native_has_label(rp, new_asm):
     return any(m in names for m in re.findall(r"\b(?:jmp|call)\s+([A-Za-z_]\w*)", new_asm or ""))
 
 
-def _apply_native(backend, rp, hook_addr, size_hint=0x4000):
-    sites = rp.sites()
-    addrs = []
-    for i in range(len(sites)):
-        a = _site_addr(backend, rp, i, addrs[0] if addrs else None)
-        lab = rp.src_info[i]["label"] if i < len(rp.src_info) else str(i)
-        if a is None:
-            raise RuntimeError(f"Signatur von '{lab}' nicht gefunden - andere Spielversion?")
-        addrs.append(a)
-        print(f"[native] {lab}: {a:#x}")
+def _apply_native(backend, rp, hook_addr, size_hint=0x4000, persist=None):
+    from native_runtime import apply
+    return apply(backend, rp, hook_addr, size_hint, persist=persist)
 
-    cave_addr, names = None, {}
-    if rp.labels or rp.variables:
-        by_label = {inf["label"]: addrs[k] for k, inf in enumerate(rp.src_info)}
-        ext = {ret: by_label[src] + off for ret, (src, off) in rp.native_returns.items() if src in by_label}
-        cave_addr = backend.find_cave(addrs[0], size_hint)
-        print(f"[native] Cave-Adresse: {cave_addr:#x}")
-        blob, names = _layout_native_cave(backend, rp, cave_addr, ext)
-        names = dict(names)
-        names.update(ext)
-        if len(blob) > size_hint:
-            raise RuntimeError(f"Cave zu gross: {len(blob)} > {size_hint}")
-        try:
-            backend.set_rwx(cave_addr, size_hint)
-        except Exception as e:
-            print(f"[native] set_rwx cave: {e}")
-        backend.write(cave_addr, blob)
-        if not _verify_write(backend, cave_addr, blob, "Cave"):
-            raise RuntimeError("Cave-Write fehlgeschlagen!")
-        print(f"[native] Cave: {len(blob)} Bytes, {len(rp.labels)} Label(s), {len(rp.variables)} Variable(n)")
 
-    done = []
-    try:
-        for i, (off, dv, nv) in enumerate(sites):
-            addr = addrs[i]
-            new_asm = _name_sub(nv, names)
-            if not new_asm.strip():
-                continue
-            new_raw = asm_to_bytes(backend, new_asm, addr)
-            if not new_raw:
-                raise RuntimeError(f"newValue @ {addr:#x} ergibt keine Bytes")
-            try:
-                default_bytes = asm_to_bytes(backend, dv, addr)
-            except Exception as e:
-                print(f"[native] defaultValue @ {addr:#x} ignoriert: {e}")
-                default_bytes = b""
-            size = len(default_bytes) or len(new_raw)
-            if len(new_raw) > size:
-                raise RuntimeError(f"Neuer Code zu gross @ {addr:#x}: {len(new_raw)} > {size}")
-            new_bytes = new_raw + b"\x90" * (size - len(new_raw))
-            mem = backend.read(addr, size)
-            if mem is None:
-                raise RuntimeError(f"Original-Bytes an {addr:#x} nicht lesbar")
-            mem = bytes(mem)
-            if default_bytes and mem not in (default_bytes, new_bytes):
-                print(f"[native] Hinweis @ {addr:#x}: Speicher {mem.hex(' ')} weicht von defaultValue "
-                      f"{default_bytes.hex(' ')} ab (Signatur passt) - Speicher wird als Original gesichert")
-            original = default_bytes if (mem == new_bytes and default_bytes) else mem
-            backend.write(addr, new_bytes)
-            done.append({"addr": addr, "size": size, "original_bytes": original, "new_bytes": new_bytes})
-            if not _verify_write(backend, addr, new_bytes, "Patch"):
-                raise RuntimeError(f"Patch-Write fehlgeschlagen @ {addr:#x}!")
-            print(f"[native] {addr:#x}: {fmt_bytes(original)} -> {fmt_bytes(new_bytes)}")
-    except Exception:
-        for s in reversed(done):
-            try:
-                backend.write(s["addr"], s["original_bytes"])
-            except Exception:
-                pass
-        raise
-    if not done:
-        raise RuntimeError("newValue fehlt (nichts zu patchen)")
-    time.sleep(0.15)
-    first = done[0]
-    return {"hook_addr": addrs[0], "cave_addr": cave_addr, "cave_region_size": size_hint,
-            "size": sum(s["size"] for s in done), "original_bytes": first["original_bytes"],
-            "new_bytes": first["new_bytes"], "sites": done, "simple": True, "native": True}
+def read_variable(backend, rp, state, label):
+    from native_runtime import read_variable as read_native
+    return read_native(backend, rp, state, label)
+
+
+def write_variable(backend, rp, state, label, value, persist=None):
+    from native_runtime import write_variable as write_native
+    return write_native(backend, rp, state, label, value, persist=persist)
 
 
 def _detect_native(backend, rp, hook_addr):
@@ -740,10 +644,11 @@ def _detect_native(backend, rp, hook_addr):
 # ==================================================================
 # Dispatch
 # ==================================================================
-def apply_patch(backend, reapatch, hook_addr, size_hint=0x4000):
+def apply_patch(backend, reapatch, hook_addr, size_hint=0x4000, persist=None):
     """Erkennt automatisch Cave oder SimplePatch und wendet ihn an."""
-    if getattr(reapatch, "native", False):
-        return _apply_native(backend, reapatch, hook_addr, size_hint)
+    from native_runtime import is_native_patch
+    if is_native_patch(reapatch):
+        return _apply_native(backend, reapatch, hook_addr, size_hint, persist=persist)
     if is_cave_patch(reapatch):
         return _apply_cave(backend, reapatch, hook_addr, size_hint)
     return _apply_simple(backend, reapatch, hook_addr)
@@ -752,8 +657,11 @@ def apply_patch(backend, reapatch, hook_addr, size_hint=0x4000):
 # ==================================================================
 # Deaktivieren
 # ==================================================================
-def deactivate_patch(backend, reapatch, state):
+def deactivate_patch(backend, reapatch, state, persist=None):
     """Setzt Original-Bytes zurück."""
+    if state.get("native_v1"):
+        from native_runtime import deactivate
+        return deactivate(backend, reapatch, state, persist=persist)
     hook_addr = state["hook_addr"]
     cave_addr = state.get("cave_addr")
 

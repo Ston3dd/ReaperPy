@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """release_card.py - ReaperPy-Release-Karte (1920x1080 PNG): dunkel-mystisches 'Reaper'-Design.
 
-Wird beim Export (GoldHEN / etaHEN / SHN / MC4) gleich mit erzeugt: Titel, Titel-ID, Version, alle Schalter und die Credits
+Wird beim Export (Original Reaper v1 SHNEXT) gleich mit erzeugt: Titel, Titel-ID, Version, alle Schalter und die Credits
 stehen schon im Export - dazu kommt nur das Cover.  Es wird in der Bibliothek gesucht (PPSA12345.png, PPSA12345_icon0.jpg ...);
 ohne Cover zeichnet die Karte ein Portal in der Farbe des Spiels.
 
@@ -40,7 +40,7 @@ TEXTS = {
     "en": {"cheats": "CHEATS", "by": "BY", "brand": "REAPED WITH", "release": "TRAINER RELEASE", "more": "+ {n} MORE"},
     "de": {"cheats": "CHEATS", "by": "VON", "brand": "GEERNTET MIT", "release": "TRAINER-RELEASE", "more": "+ {n} WEITERE"},
 }
-FORMAT_TAGS = {"json": "GOLDHEN · ETAHEN", "shn": "SHN", "mc4": "MC4"}
+FORMAT_TAGS = {"shnext": "REAPER V1 SHNEXT"}
 
 FONTS = {
     "serif": ["georgiab.ttf", "timesbd.ttf", "LiberationSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"],
@@ -488,7 +488,7 @@ def portal(art, accent):
 
 
 def chip(text, accent, font):
-    """Kleine umrandete Kennzeichnung (z. B. GOLDHEN · ETAHEN) -> RGBA-Ebene."""
+    """Kleine umrandete Kennzeichnung (z. B. REAPER V1 SHNEXT) -> RGBA-Ebene."""
     a = hex_rgb(accent)
     tw = int(text_w(font, text, 3))
     w, h = tw + 36, 40
@@ -673,17 +673,17 @@ def render_card(title, game_id, version, names, author="", art_path="", accent=N
 
 
 # ----------------------------------------------------------------------
-# Anbindung an den Export (export_goldhen.ExportDialog)
+# Anbindung an den Export (export_shnext.ExportDialog)
 # ----------------------------------------------------------------------
 def card_path_for(export_path):
-    """PPSA12345_01.000.000.json -> PPSA12345_01.000.000_release.png (neben dem Export)."""
+    """Game_PPSA12345_01.000.000_Author.ShnExt -> Game_PPSA12345_01.000.000_Author_release.png (neben dem Export)."""
     base, _ext = os.path.splitext(export_path)
     return base + "_release.png"
 
 
 def card_for_export(doc, export_path, art_dirs=(), art_path="", author="", accent=None, lang="en", upper_names=False,
-                    fmt="json", out_path=""):
-    """Release-Karte zu einem fertigen Export-Dokument (export_goldhen.build_document) neben die Export-Datei legen.
+                    fmt="shnext", out_path=""):
+    """Release-Karte zu einem fertigen Export-Dokument (shnext_fmt.card_document) neben die Export-Datei legen.
     Wirft nie: -> (Pfad oder '', Meldung).  Ein Fehler hier darf den Export nicht gefährden."""
     try:
         names = names_from_doc(doc)
@@ -707,7 +707,7 @@ def card_for_export(doc, export_path, art_dirs=(), art_path="", author="", accen
 def main(argv=None):
     global _font_override
     ap = argparse.ArgumentParser(description="ReaperPy-Release-Karte erzeugen")
-    ap.add_argument("--json", help="GoldHEN/etaHEN-Export von ReaperPy")
+    ap.add_argument("--json", help="Vorhandene GoldHEN/etaHEN-JSON als Kartenquelle")
     ap.add_argument("--patches", help="Ordner mit Patch-Dateien")
     ap.add_argument("--names", help="Cheat-Namen, mit Komma getrennt")
     ap.add_argument("--title")

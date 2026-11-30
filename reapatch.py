@@ -1,5 +1,7 @@
-"""reapatch.py – Patch-Dateien parsen (ReapProj, Shnext, JSON, SHN, MC4)."""
-import json, os, re
+"""reapatch.py - Patch-Dateien parsen (ReapProj, Shnext, JSON, SHN, MC4)."""
+import copy, hashlib, json, os, re
+from pathlib import Path
+from uuid import UUID
 
 # Alle bekannten Patch-Erweiterungen (case-insensitive)
 PATCH_EXTENSIONS = (
@@ -19,6 +21,8 @@ IGNORED_FILES = {
     "reaperpy_config.json",
     "applied.json",            # Zustandsdatei von ReaperPy (liegt im Patch-Ordner!)
     "pointer_paths.json",
+    "promo-cheats.json",
+    "_trainer_spec.json",
 }
 IGNORED_SUFFIXES = (".cheatsession.json",)
 
@@ -105,10 +109,59 @@ class ReapPatch:
         self.var_meta = {}                 # name -> {"display", "comment"} (Anzeige im Werte-Dialog)
         self.var_values = {}               # name -> vom Nutzer gewaehlter Wert (ueberschreibt newValue)
         self.nohook_info = ""              # Diagnose, falls keine Patch-Stelle gefunden wurde
+        self.dictionaries = []
+        self.trainer_metadata = {}
         self.file_type = "unknown"         # 'reapproj', 'shnext', 'json', 'shn'
 
     @classmethod
+    def from_document(cls, document, path=""):
+        """Create a runtime view without changing its authored source."""
+        if not isinstance(document, dict):
+            raise ValueError("Patch document must be an object")
+        patch = cls(str(path))
+        patch.file_type = "reapatch"
+        patch._load_document(copy.deepcopy(document))
+        patch._finalize()
+        return patch
+
+    @classmethod
+    def load_many(cls, path: str):
+        """Load all entries in an original v1 trainer, or one editable patch."""
+        if Path(path).suffix.lower() == ".shnext":
+            with open(path, "rb") as stream:
+                raw = stream.read(64 * 1024 * 1024 + 1)
+            if len(raw) > 64 * 1024 * 1024:
+                raise ValueError("Legacy trainer exceeds the file-size limit")
+            import shnext_fmt
+            try:
+                shnext_fmt._inflate(raw)
+                compressed = True
+            except shnext_fmt.ExportError:
+                compressed = False
+            if compressed or not raw.lstrip().startswith((b"{", b"[", b"<")):
+                profile = shnext_fmt.decode(raw)
+                metadata = {key: value for key, value in profile.items() if key != "patchEntries"}
+                patches = []
+                for ordinal, entry in enumerate(profile["patchEntries"]):
+                    patch = cls.from_document(entry, str(path))
+                    patch.file_type = "shnext"
+                    patch.entry_ordinal = ordinal
+                    patch.package_digest = hashlib.sha256(raw).hexdigest()
+                    patch.trainer_metadata = copy.deepcopy(metadata)
+                    patch.dictionaries = copy.deepcopy(profile["dictionarys"])
+                    patches.append(patch)
+                return patches
+        return [cls._load_single(path)]
+
+    @classmethod
     def load(cls, path: str):
+        patches = cls.load_many(path)
+        if len(patches) != 1:
+            raise ValueError("Trainer has multiple patches; use ReapPatch.load_many()")
+        return patches[0]
+
+    @classmethod
+    def _load_single(cls, path: str):
         """Lädt eine Patch-Datei, erkennt das Format automatisch."""
         p = cls(path)
         ext = os.path.splitext(path)[1].lower()
@@ -139,7 +192,7 @@ class ReapPatch:
     def _finalize(self):
         """Wenn nur Zusatz-Stellen existieren, die erste zur Haupt-Stelle machen.
         Fehlt jede OriginSource, wird aus beliebigen Eintraegen mit Adresse/Signatur + newValue eine Stelle gebaut."""
-        if self.origin_source is None and not self.extra_sources:
+        if not self.native and self.origin_source is None and not self.extra_sources:
             self._adopt_generic()
         if self.origin_source is None and self.extra_sources:
             self.origin_source = self.extra_sources.pop(0)
@@ -200,7 +253,10 @@ class ReapPatch:
     # JSON-basierte Formate (ReapProj, Reapatch, reines JSON)
     # ------------------------------------------------------------------
     def _load_json(self, path: str):
-        data = json.loads(_read_text(path))
+        self._load_document(json.loads(_read_text(path)))
+
+    def _load_document(self, data):
+        path = self.path
         if isinstance(data, list):                      # manche Dateien sind direkt eine Variablen-Liste
             data = {"Variables": data}
         if not isinstance(data, dict):
@@ -257,11 +313,12 @@ class ReapPatch:
 
     @classmethod
     def _is_native(cls, variables):
-        return any(isinstance(v, dict) and cls._finder_aob(v.get("offsetFinder")) for v in variables)
+        return bool(variables) and all(isinstance(v, dict) and "type" in v for v in variables)
 
     def _parse_native(self, variables):
         """Eintraege: type 11 + offsetFinder = Patch-Stelle ('XSource'), type 11 ohne Signatur = Cave-Label,
         type 6 = Rueckkehr ('XReturn', baseId = Quelle), sonst (2, 7, ...) = Variable in der Cave."""
+        self.native = True
         sources, labels, returns = [], [], {}
         for v in variables:
             if not isinstance(v, dict):
@@ -372,12 +429,12 @@ class ReapPatch:
             self._parse_shnext_json(data)
             return
 
-        # Sonst: XML-artiger Text – nach Blöcken parsen
+        # Sonst: XML-artiger Text - nach Blöcken parsen
         self.raw = {"_raw": raw}
         self._parse_shnext_text(raw)
 
     def _parse_shnext_json(self, data):
-        """Shnext als JSON – typische Felder: name, author, codes/cheats."""
+        """Shnext als JSON - typische Felder: name, author, codes/cheats."""
         self.name = data.get("name") or data.get("Name") or self.name
         self.author = data.get("author") or data.get("Author") or self.author
 
@@ -439,3 +496,39 @@ class ReapPatch:
     def __repr__(self):
         return (f"<ReapPatch {self.name}: {len(self.labels)} Labels, "
                 f"type={self.file_type}>")
+
+
+def resolve_dictionary(patch, variable):
+    """Resolve project IDs for runtime use while retaining the saved definition."""
+    option = variable.get("option")
+    identity = variable.get("dicoId")
+    if identity is None:
+        return option
+    try:
+        identity = str(UUID(identity))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("Invalid dictionary ID") from None
+    dictionaries = list(getattr(patch, "dictionaries", []) or [])
+    path = getattr(patch, "path", "")
+    if path:
+        parent = Path(path).absolute().parent
+        for folder in (parent / "Dictionary", parent.parent / "Dictionary"):
+            if folder.is_dir():
+                for item in sorted(folder.iterdir()):
+                    if item.is_file() and item.suffix.lower() == ".dico":
+                        dictionaries.append(json.loads(item.read_text(encoding="utf-8-sig")))
+    matches = []
+    for item in dictionaries:
+        source_id = item.get("id")
+        try:
+            same = source_id is not None and str(UUID(source_id)) == identity
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("Invalid dictionary ID") from None
+        if same and item not in matches:
+            matches.append(item)
+    if len(matches) != 1:
+        raise ValueError("Dictionary ID is missing or ambiguous: " + identity)
+    result = {key: copy.deepcopy(matches[0][key]) for key in ("Label", "items")}
+    if option is not None and {key: option.get(key) for key in ("Label", "items")} != result:
+        raise ValueError("Dictionary ID conflicts with its embedded option")
+    return result

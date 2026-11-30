@@ -174,7 +174,7 @@ EN_UNITY_CAVE = {
     '. Die Haken-Methode läuft im Spiel nicht (oder zu selten). TEST AUS, ENTFERNEN und HAKEN AUTOMATISCH FINDEN.':
         '. The hook method does not run in the game (or too rarely). TEST OFF, REMOVE and FIND HOOK AUTOMATICALLY.',
     ') - der Patch gilt nur für diese Basis': ') - the patch only applies to this base',
-    # --- Release-Karte im Export-Dialog (export_goldhen.py) ---
+    # --- Release-Karte im Export-Dialog (export_shnext.py) ---
     'Cover wählen': 'Choose cover',
     "' ist kein Hex-Wert wie #00ffc8 - die Farbe kommt aus dem Cover.": "' is not a hex value like #00ffc8 - the colour is taken from the cover.",
 }

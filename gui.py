@@ -3,7 +3,17 @@
 Neu in 4.1: Karten mit Akzentstreifen, Bibliothek, Auto-Reconnect (PID-Watchdog),
 Sitzungen, Fortschrittsbalken bei Sammel-Aktionen.
 """
-import json, os, queue, shutil, threading, time, tkinter as tk
+import sys
+
+if __name__ == "__main__" and "--shnext-asm-worker" in sys.argv:
+    from shnext_asm import worker
+    worker()
+    raise SystemExit(0)
+
+import hashlib, os, queue, shutil, threading, time, tkinter as tk
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+from functools import wraps
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
 from ps5_backend import PS5Backend
@@ -70,7 +80,7 @@ def _enc(o):
 
 def _dec_state(st):
     def fix(d):
-        for k in ("original_bytes", "new_bytes"):
+        for k in ("original_bytes", "new_bytes", "partial_bytes", "previous_bytes"):
             if isinstance(d.get(k), str):
                 d[k] = bytes.fromhex(d[k])
         return d
@@ -78,7 +88,25 @@ def _dec_state(st):
     st["sites"] = [fix(dict(s)) for s in st.get("sites", [])] if "sites" in st else None
     if st["sites"] is None:
         del st["sites"]
+    for span in st.get("code_spans", []):
+        if isinstance(span.get("data"), str):
+            span["data"] = bytes.fromhex(span["data"])
+    if isinstance(st.get("patch_key"), list):
+        st["patch_key"] = tuple(st["patch_key"])
     return st
+
+
+def _state_key(path):
+    from native_journal import entry_key
+    return entry_key(path)
+
+
+def _patch_locked(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._patch_lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 # ------------------------------------------------------------------
@@ -153,7 +181,13 @@ class CheatCard(tk.Frame):
             w.bind("<Button-3>", self._menu)
             w.bind("<Button-2>", self._menu)
 
+        from variable_controls import VariableControls
+        self.controls = VariableControls(self, self)
+        if self.controls.rows:
+            self.controls.grid(row=2, column=0, columnspan=4, sticky="ew", padx=12, pady=(0, 10))
+            self.stripe.grid(rowspan=3)
         self._apply()
+        self.controls.refresh_state()
 
     def _on_resize(self, ev):
         """Langer Name -> umbrechen statt abschneiden (Karten-Breite minus Icon/Streifen/Info)."""
@@ -207,6 +241,8 @@ class CheatCard(tk.Frame):
 
     def set_state(self, st, cave=None):
         self.state = st
+        if hasattr(self, "controls"):
+            self.controls.refresh_state()
         if cave is not None:
             self.cave_addr = cave
         self._apply()
@@ -241,11 +277,13 @@ class CheatCard(tk.Frame):
     def menu_items(self):
         """Rechtsklick-Menue der Karte (reine Daten, testbar): [(Text, Funktion)]"""
         tr = self.app.tr.t
-        on = self.state == St.ON
+        on = self.state == St.ON or self.path in getattr(self.app, "applied", {})
         gp = getattr(self.app, "gp", None)
         fn = os.path.basename(self.path)
         items = [(tr("ctx_deactivate") if on else tr("ctx_activate"), self._click),
                  (tr("ctx_info"), self._info),
+                 ("Edit patch" if self.app.tr.lang == "en" else "Patch bearbeiten",
+                  lambda: self.app.open_native_editor(path=self.path)),
                  (None, None),
                  (tr("ctx_fav_off") if gp and fn in gp.favorites else tr("ctx_fav_on"), lambda: self.app.toggle_favorite(self)),
                  (tr("ctx_group"), lambda: self.app.set_card_group(self)),
@@ -383,7 +421,7 @@ class App:
         self._tools = None
         self._howto = None
         self._library = None
-        self._saved_entries = {}     # aus applied.json (nur zum Anreichern, nie blind vertraut)
+        self._saved_entries = {}     # Recovery records require verification before use.
         self._saved_pid = None
 
         self.tr = Translator(self.cfg.get("language", "de"))
@@ -456,6 +494,8 @@ class App:
         root.after(80, self.poll)
         root.after(500, self._blink)
         root.after(2000, self._watch_pid)
+        self._reader_busy = False
+        root.after(1000, self._refresh_readers)
 
     # ------------------------------------------------------------------
     # Aufbau
@@ -477,7 +517,7 @@ class App:
         lbl("", "label_project").pack(side="left", padx=(14, 4), pady=6)
         self.project_var = tk.StringVar()
         self.project_combo = ttk.Combobox(top, textvariable=self.project_var,
-                                          width=40, state="readonly", font=FONT_MONO)
+                                          width=30, state="readonly", font=FONT_MONO)
         self.project_combo.pack(side="left", padx=4)
         self.project_combo.bind("<<ComboboxSelected>>", self.on_project_selected)
 
@@ -485,6 +525,17 @@ class App:
                   relief="flat", bd=0, padx=8, pady=2, cursor="hand2",
                   activebackground=BG_CARD_HVR, activeforeground=ACCENT,
                   command=self.reload_projects).pack(side="left", padx=2)
+
+        menu_button = tk.Menubutton(top, text="PROJECT", bg=BG_CARD, fg=ACCENT,
+                                    font=FONT_LABEL, relief="flat", padx=8)
+        project_menu = tk.Menu(menu_button, tearoff=False)
+        project_menu.add_command(label="New project...", command=lambda: self.open_native_editor(new=True))
+        project_menu.add_command(label="Open project...", command=lambda: self.open_native_editor(open_file=True))
+        project_menu.add_command(label="Open trainer...", command=self.open_native_trainer)
+        project_menu.add_command(label="Edit project...", command=self.open_native_editor)
+        project_menu.add_command(label="Save trainer as project...", command=self.save_trainer_as_project)
+        menu_button.configure(menu=project_menu)
+        menu_button.pack(side="left", padx=2)
 
         btn_folder = tk.Button(top, text="ORDNER", bg=BG_CARD, fg=TEXT_DIM,
                                font=FONT_LABEL, relief="flat", bd=0, padx=10, pady=2,
@@ -502,12 +553,12 @@ class App:
         btn_lib.pack(side="left", padx=(8, 2))
         self.tr.bind(btn_lib, "text", "btn_library")
 
-        btn_gh = tk.Button(top, text="GOLDHEN-JSON", bg=BG_CARD, fg=ACCENT,
+        btn_shnext = tk.Button(top, text="SHNEXT EXPORT", bg=BG_CARD, fg=ACCENT,
                            font=FONT_LABEL, relief="flat", bd=0, padx=10, pady=2,
                            cursor="hand2",
                            activebackground=BG_CARD_HVR, activeforeground=ACCENT,
-                           command=self.open_goldhen_export)
-        btn_gh.pack(side="left", padx=2)
+                           command=self.open_shnext_export)
+        btn_shnext.pack(side="left", padx=2)
 
         btn_howto = tk.Button(top, text="ANLEITUNGEN", bg=BG_CARD, fg=ACCENT,
                               font=FONT_LABEL, relief="flat", bd=0, padx=10, pady=2,
@@ -845,6 +896,7 @@ class App:
         cols = max(1, e.width // CARD_MIN_W)
         if cols != self._cols and self.cards:
             self._grid_cards(cols)
+        self._log_card_layout("resize")
 
     def _build_log(self):
         wrap = tk.Frame(self.root, bg=BG_BAR, height=170)
@@ -929,11 +981,11 @@ class App:
                 pass
         self._howto = HowToWindow(self, slug, section)
 
-    def open_goldhen_export(self):
+    def open_shnext_export(self):
         try:
-            from export_goldhen import ExportDialog
+            from export_shnext import ExportDialog
         except Exception as e:
-            messagebox.showerror(self.tr.t("dlg_error"), f"export_goldhen: {e}")
+            messagebox.showerror(self.tr.t("dlg_error"), f"export_shnext: {e}")
             return
         if not self.patches:
             messagebox.showerror(self.tr.t("dlg_error"), "Keine Patches geladen.")
@@ -1002,6 +1054,7 @@ class App:
         self.project_list = []
         if root_dir and os.path.isdir(root_dir):
             for name, folder, patches_dir in projects.list_projects(root_dir):
+                name = self.cfg.get("projects", {}).get(patches_dir, {}).get("name") or name
                 self.project_list.append((name, folder, patches_dir))
         known = {p[2] for p in self.project_list}
         for key, meta in self.cfg.get("projects", {}).items():
@@ -1009,6 +1062,9 @@ class App:
                 continue
             nm = meta.get("name") or os.path.basename(os.path.dirname(key))
             self.project_list.append((nm, os.path.dirname(key), key))
+        titles = [item[0] for item in self.project_list]
+        self.project_list = [(f"{name} [{patches_dir}]" if titles.count(name) > 1 else name, folder, patches_dir)
+                             for name, folder, patches_dir in self.project_list]
         names = [p[0] for p in self.project_list]
         self.project_combo["values"] = names
         self.log_msg(self.tr.t("log_projects_found", n=len(names)), "info")
@@ -1027,7 +1083,15 @@ class App:
         self.cfg["projects"][patches_dir]["name"] = name
         projects.save_config(self.cfg)
         self.reload_projects()
-        self.select_project_by_name(name)
+        self.select_project_by_path(patches_dir)
+
+    def select_project_by_path(self, patches_dir):
+        target = os.path.normcase(os.path.realpath(patches_dir))
+        for name, _, candidate in self.project_list:
+            if os.path.normcase(os.path.realpath(candidate)) == target:
+                self.project_var.set(name)
+                return self.on_project_selected(None)
+        return False
 
     def select_project_by_name(self, name):
         for nm, _, _ in self.project_list:
@@ -1044,14 +1108,12 @@ class App:
             return False
         for nm, _folder, patches_dir in self.project_list:
             if os.path.abspath(patches_dir) == os.path.abspath(pdir):
-                self.select_project_by_name(nm)
-                return True
+                return self.select_project_by_path(patches_dir)
         name = entry.title or os.path.basename(pdir)
         self.cfg.setdefault("projects", {}).setdefault(pdir, {})["name"] = name
         projects.save_config(self.cfg)
         self.reload_projects()
-        self.select_project_by_name(name)
-        return True
+        return self.select_project_by_path(pdir)
 
     def add_patch_from_file(self, path, target_dir=None):
         """Patch-Datei hinzufügen.
@@ -1060,7 +1122,7 @@ class App:
         Ohne Projekt wird der Ordner der Datei selbst als Projekt angelegt.  Rückgabe: Zielpfad."""
         if not is_patch_file(path):
             raise ValueError(f"Keine bekannte Patch-Datei: {os.path.basename(path)}")
-        ReapPatch.load(path)                        # wirft bei kaputten/verschlüsselten Dateien
+        ReapPatch.load_many(path)                   # validate every trainer entry before copying
         dest_dir = target_dir or self.PATCH_DIR
         if not dest_dir or not os.path.isdir(dest_dir):
             folder = os.path.dirname(os.path.abspath(path))
@@ -1084,29 +1146,52 @@ class App:
             self.load_patches()
         return dest
 
+    @_patch_locked
     def on_project_selected(self, ev):
         name = self.project_var.get()
+        if self.applied:
+            self.project_var.set(self.current_project or "")
+            messagebox.showerror(self.tr.t("dlg_error"), "Deactivate current patches before changing the project.", parent=self.root)
+            return False
         for nm, folder, patches_dir in self.project_list:
             if nm != name:
                 continue
-            self.current_project = nm
-            self.PATCH_DIR = patches_dir
-            self.IMAGE_BASE = projects.get_image_base(self.cfg, nm, patches_dir)
-            self.imgbase_var.set(hex(self.IMAGE_BASE))
-            self.cfg["last_project"] = nm
-            projects.save_config(self.cfg)
-            self._refresh_title()
-            self.log_msg(self.tr.t("log_project", name=nm), "accent")
-            self.log_msg(self.tr.t("log_patches_dir", path=patches_dir), "info")
-            self.log_msg(self.tr.t("log_base", base=f"{self.IMAGE_BASE:#x}"), "info")
-            self.tools_stash = None
             try:
-                self._load_game_profile()
-            except Exception as e:
-                self.log_msg(f"[profil] {e}", "warn")
-            self.load_patches()
-            self._auto_load_session()
-            return
+                return self._open_source_project(nm, patches_dir)
+            except Exception as error:
+                self._project_open_failed(error)
+                return False
+        return False
+
+    def _open_source_project(self, nm, patches_dir):
+        self.current_project = nm
+        self._trainer_profile = None
+        self._trainer_path = None
+        self.native_project = None
+        try:
+            from native_project import Project
+            self.native_project = Project.open(patches_dir)
+        except (OSError, ValueError):
+            pass
+        self.PATCH_DIR = patches_dir
+        self._select_process(self.native_project.metadata.get("processName", "eboot.bin") if self.native_project else "eboot.bin")
+        self.IMAGE_BASE = projects.get_image_base(self.cfg, nm, patches_dir)
+        self.imgbase_var.set(hex(self.IMAGE_BASE))
+        self._refresh_title()
+        self.log_msg(self.tr.t("log_project", name=nm), "accent")
+        self.log_msg(self.tr.t("log_patches_dir", path=patches_dir), "info")
+        self.log_msg(self.tr.t("log_base", base=f"{self.IMAGE_BASE:#x}"), "info")
+        self.tools_stash = None
+        try:
+            self._load_game_profile()
+        except Exception as e:
+            self.log_msg(f"[profil] {e}", "warn")
+        if not self.load_patches():
+            return False
+        self.cfg["last_project"] = nm
+        projects.save_config(self.cfg)
+        self._auto_load_session()
+        return True
 
     def _auto_load_session(self):
         """Liegt neben dem Patch-Ordner eine .cheatsession.json, wird sie geladen - ohne etwas
@@ -1149,8 +1234,24 @@ class App:
         self.log_msg(self.tr.t("log_connecting", ip=host, port=port), "info")
         threading.Thread(target=self._do_connect, args=(host, port), daemon=True).start()
 
+    @_patch_locked
+    def _select_process(self, name):
+        name = str(name or "eboot.bin").strip()
+        if self.applied:
+            raise ValueError("Deactivate current patches before changing the target process.")
+        if name != self.backend.process_name and self._connected:
+            self._connected = False
+            self._want_connected = False
+            self.backend.pid = None
+            self.backend.reset_cache()
+            self.set_status(f"Connect to {name}")
+        self._target_process = name
+        self.backend.process_name = name
+
+    @_patch_locked
     def _do_connect(self, host, port):
         try:
+            self.backend.process_name = getattr(self, "_target_process", self.backend.process_name)
             self.backend.host = host
             self.backend.port = port
             self.cfg["ps5_ip"] = host
@@ -1255,14 +1356,25 @@ class App:
     # ------------------------------------------------------------------
     # Patches laden / Karten
     # ------------------------------------------------------------------
+    @_patch_locked
     def load_patches(self):
-        if not self.PATCH_DIR or not os.path.isdir(self.PATCH_DIR):
+        if self.applied:
+            self.log_msg("Deactivate current patches before reloading their definitions.", "warn")
+            return False
+        if not self.PATCH_DIR:
             self.log_msg(self.tr.t("log_patches_none"), "warn")
-            return
+            return False
+        try:
+            self._load_patch_folder()
+        except Exception as error:
+            self._project_open_failed(error)
+            return False
+        return True
+
+    def _load_patch_folder(self):
         self.patches.clear()
         self.applied.clear()
         self.wanted = set()
-        self._load_state()
 
         nohook = 0
         for f in sorted(os.listdir(self.PATCH_DIR)):
@@ -1270,17 +1382,18 @@ class App:
                 continue
             path = os.path.join(self.PATCH_DIR, f)
             try:
-                rp = ReapPatch.load(path)
-                if not rp.origin_source:
-                    nohook += 1                      # trotzdem laden (Karte sichtbar), kein Fehler
-                    if getattr(rp, "nohook_info", ""):
-                        self.log_msg(f"[patches] {rp.name}: {rp.nohook_info}", "info")
-                import cave_trainer as _TR
-                shown = _TR.display_name(path, rp.name)        # Trainer-Dateien: der Name, den der Nutzer vergeben hat
-                if shown != rp.name:
-                    self.log_msg(f"[trainer] Name aus dem Dateinamen: '{rp.name}' -> '{shown}'", "info")
-                    rp.name = shown
-                self.patches[path] = rp
+                loaded = ReapPatch.load_many(path)
+                for ordinal, rp in enumerate(loaded):
+                    if not rp.origin_source and not rp.native:
+                        nohook += 1
+                        if getattr(rp, "nohook_info", ""):
+                            self.log_msg(f"[patches] {rp.name}: {rp.nohook_info}", "info")
+                    import cave_trainer as _TR
+                    shown = _TR.display_name(path, rp.name) if len(loaded) == 1 else rp.name
+                    if shown != rp.name:
+                        rp.name = shown
+                    key = path if len(loaded) == 1 else f"{path}::{ordinal}"
+                    self.patches[key] = rp
             except Exception as e:
                 self.log_msg(self.tr.t("log_patch_error", name=f, err=e), "err")
 
@@ -1292,10 +1405,28 @@ class App:
             self.gp.forget_missing([f for f in os.listdir(self.PATCH_DIR) if is_patch_file(f)])
             if before != (len(self.gp.favorites), len(self.gp.groups), len(self.gp.hotkeys)):
                 self.gp.save()
+        self._load_state()
         self.wanted &= set(self.patches)
         self._rebuild_cards()
         if self._connected:
             threading.Thread(target=self._sync_all, daemon=True).start()
+
+    def _clear_project_view(self):
+        self.current_project = self.PATCH_DIR = self.native_project = None
+        self._trainer_path = self._trainer_profile = self.tools_stash = self.gp = None
+        self.project_var.set("")
+        self.patches.clear()
+        self.applied.clear()
+        self.wanted.clear()
+        self._journal_view = None
+        self._refresh_group_values()
+        self._refresh_title()
+        self._rebuild_cards()
+
+    def _project_open_failed(self, error):
+        self._clear_project_view()
+        self.log_msg(f"[project] {error}", "err")
+        messagebox.showerror(self.tr.t("dlg_error"), str(error), parent=self.root)
 
     def _rebuild_cards(self):
         for c in self.cards_frame.winfo_children():
@@ -1326,6 +1457,14 @@ class App:
         for idx, path in enumerate(order):
             self.cards[path].grid(row=idx // cols, column=idx % cols, padx=8, pady=10, sticky="nsew")
         self._cols = cols
+
+    def _log_card_layout(self, reason):
+        if not self.cfg.get("diagnose_layout"):
+            return
+        self.log_msg(f"[layout] {reason} width={self.cards_canvas.winfo_width()} "
+                     f"height={self.cards_canvas.winfo_height()} cols={self._cols} "
+                     f"cards={len(self.cards)} shown={len(self._visible_paths())} "
+                     f"view={self.cards_canvas.yview()} region={self.cards_canvas.bbox('all')}", "info")
 
     # ------------------------------------------------------------------
     # Suche / Favoriten / Gruppen / Hotkeys (Spiel-Profil)
@@ -1481,47 +1620,172 @@ class App:
             text=self.tr.t("count_format", active=active, total=total))
 
     # ------------------------------------------------------------------
-    # Zustand (applied.json)
+    # Recovery journal
     # ------------------------------------------------------------------
     def _state_file(self):
-        return os.path.join(self.PATCH_DIR, "applied.json") if self.PATCH_DIR else None
+        return self._journal_store().path
+
+    def _journal_store(self):
+        from native_journal import Journal
+        from native_runtime import target_identity
+        target, pid = target_identity(self.backend), self.backend.pid
+        journal = getattr(self, "_journal", None)
+        if journal is None or journal.target != target or journal.pid != pid:
+            journal = self._journal = Journal(target, pid)
+        return journal
+
+    def _legacy_state_files(self):
+        import paths
+        candidates = []
+        if self.PATCH_DIR:
+            candidates.append(os.path.join(self.PATCH_DIR, "applied.json"))
+        trainers = {rp.path for rp in self.patches.values() if rp.file_type == "shnext"}
+        if getattr(self, "_trainer_path", None):
+            trainers.add(self._trainer_path)
+        for trainer in trainers:
+            identity = os.path.normcase(os.path.realpath(trainer))
+            candidates.append(os.path.join(os.path.dirname(identity), "applied.json"))
+            name = hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".json"
+            candidates.append(os.path.join(paths.sub_dir("trainer_states"), name))
+        return candidates
+
+    @contextmanager
+    def _journal_session(self):
+        with self._patch_lock:
+            active = getattr(self, "_journal_active", None)
+            if active is not None:
+                yield active
+                return
+            journal = self._journal_store()
+            with journal.transaction(legacy_paths=self._legacy_state_files()):
+                self._journal_active = journal
+                try:
+                    self._read_journal(journal)
+                    yield journal
+                finally:
+                    self._journal_active = None
+
+    def _read_journal(self, journal):
+        view = (journal.path, journal.signature, tuple(self.patches))
+        if getattr(self, "_journal_view", None) == view:
+            return
+        data = journal.read()
+        keys = {_state_key(key): key for key in self.patches}
+        def remap(key):
+            canonical = _state_key(key)
+            return keys.get(canonical, canonical)
+        identity = (journal.target, journal.pid)
+        previous_identity = getattr(self, "_journal_identity", None)
+        reconnect_wanted = (set(self.wanted) if previous_identity is not None
+                            and previous_identity[0] == journal.target
+                            and previous_identity[1] != journal.pid else set())
+        self._saved_pid = data["_meta"]["pid"]
+        self._saved_entries = {remap(key): _dec_state(state) for key, state in data["entries"].items()}
+        by_patch = {state["patch_key"]: (key, state) for key, state in self._saved_entries.items()
+                    if state.get("native_v1") and "patch_key" in state}
+        self._observed_states = {}
+        registry = getattr(self.backend, "_native_states", {})
+        owned = getattr(self.backend, "_native_owned", set())
+        for key, state in list(registry.items()):
+            saved = by_patch.get(key)
+            if saved and key in owned and _enc(state) == _enc(saved[1]):
+                self._saved_entries[saved[0]] = state
+            else:
+                registry.pop(key)
+                owned.discard(key)
+        self.applied.clear()
+        self.wanted = (reconnect_wanted | {remap(key) for key in data["_meta"].get("wanted", [])}
+                       | set(self._saved_entries))
+        if self._saved_pid is not None and self._saved_pid == self.backend.pid:
+            self.applied.update((key, state) for key, state in self._saved_entries.items()
+                                if not state.get("native_v1"))
+        self._journal_view = view
+        self._journal_identity = identity
 
     def _save_state(self):
-        p = self._state_file()
-        if not p:
-            return
+        journal = getattr(self, "_journal_active", None)
+        if journal is None:
+            with self._journal_session():
+                return self._save_state()
+        entries = dict(self._saved_entries)
+        observations = self._observed_states
+        entries.update((path, state) for path, state in self.applied.items()
+                       if observations.get(path) is not state)
+        data = journal.read()
+        data["_meta"]["wanted"] = sorted(self.wanted)
+        data["entries"] = {key: _enc(state) for key, state in entries.items()}
+        journal.write(data)
+        self._saved_pid = self.backend.pid
+        self._saved_entries = entries
+        self._journal_view = (journal.path, journal.signature, tuple(self.patches))
+
+    def _persist_native_state(self, path, state):
+        observation = self._observed_states.pop(path, None)
+        self.applied[path] = state
+        self.wanted.add(path)
         try:
-            data = {"_meta": {"pid": self.backend.pid, "wanted": sorted(self.wanted)},
-                    "entries": {k: _enc(st) for k, st in self.applied.items()}}
-            tmp = p + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=1)
-            os.replace(tmp, p)                      # atomar: nie eine halb geschriebene Datei
-        except Exception as e:
-            self.q.put(("log", (f"[state] {e}", "err")))
+            self._save_state()
+        except Exception:
+            if observation is not None:
+                self._observed_states[path] = observation
+            raise
 
     def _load_state(self):
-        """Lädt Merkliste + gespeicherte Zustände. Die Zustände gelten nur, solange die PID noch
-        dieselbe ist - nach einem Spiel-Neustart ist nichts mehr gepatcht."""
-        self._saved_entries, self._saved_pid = {}, None
-        p = self._state_file()
-        if not p or not os.path.isfile(p):
+        """Load saved journals for verification against the connected process."""
+        if not self._connected:
+            self._saved_entries, self._saved_pid = {}, None
+            self._journal_view = self._journal_identity = None
             return
-        try:
-            with open(p, encoding="utf-8") as f:
-                data = json.load(f)
-            if "entries" in data:                    # neues Format
-                meta, entries = data.get("_meta", {}), data["entries"]
-            else:                                    # altes Format: Datei = Einträge, ohne PID
-                meta, entries = {}, data
-            self._saved_pid = meta.get("pid")
-            self.wanted = set(meta.get("wanted", [])) | set(entries)
-            for k, st in entries.items():
-                self._saved_entries[k] = _dec_state(st)
-            if self._saved_pid is not None and self._saved_pid == self.backend.pid:
-                self.applied.update(self._saved_entries)
-        except Exception as e:
-            self.log_msg(f"[state] {e}", "err")
+        with self._journal_session():
+            pass
+
+    def _recover_native_entries(self):
+        from native_runtime import active_state, adopt_state, reserve_state, verify_state
+        active = 0
+        missing = set()
+        reported = getattr(self, "_reported_orphans", set())
+        if self._saved_pid == self.backend.pid:
+            for path, saved in self._saved_entries.items():
+                if path not in self.patches and saved.get("native_v1"):
+                    # A reservation belongs to this view, not to the stored transaction.
+                    reserve_state(self.backend, dict(saved))
+                    missing.add(path)
+                    if path not in reported:
+                        self.q.put(("log", (f"[state] Reopen the missing patch definition to recover it: {path}", "err")))
+        self._reported_orphans = missing
+        for path, rp in self.patches.items():
+            if not rp.native:
+                continue
+            state = active_state(self.backend, rp)
+            saved = self._saved_entries.get(path)
+            card = self.cards.get(path)
+            if state is not None or saved and self._saved_pid == self.backend.pid:
+                cold = state is None or (saved is not None and
+                                         state.get("patch_key") not in self.backend._native_owned)
+                try:
+                    if cold:
+                        # Even an exact match grants this view no ownership of mutable storage.
+                        state = deepcopy(saved)
+                        self._observed_states[path] = state
+                        adopt_state(self.backend, rp, state)
+                    else:
+                        verify_state(self.backend, rp, state)
+                    state = active_state(self.backend, rp)
+                except Exception as error:
+                    state = state or saved
+                    state["recovery_required"] = True
+                    self.q.put(("log", (f"[state] {rp.name}: {error}. Restore the saved patch before continuing.", "err")))
+            if state is not None:
+                self.applied[path] = state
+                recovery = state.get("recovery_required", False)
+                active += not recovery
+                if card:
+                    self.q.put(("card_state", (card, St.ERROR if recovery else St.ON, state.get("cave_addr"))))
+            else:
+                self.applied.pop(path, None)
+                if card:
+                    self.q.put(("card_state", (card, St.OFF, None)))
+        return active
 
     def _make_state(self, path, rp, hook, cave):
         """Zustand eines bereits aktiven Patches rekonstruieren (Original-Bytes aus gespeichertem
@@ -1540,78 +1804,346 @@ class App:
     # ------------------------------------------------------------------
     # Aktivieren / Deaktivieren
     # ------------------------------------------------------------------
+    def _patch_job_target(self):
+        from native_runtime import target_identity
+        return (target_identity(self.backend), self.backend.pid, self.backend.client,
+                getattr(self, "_target_generation", 0))
+
+    def _start_patch_job(self, operation, *args, on_cancel=None, expected_target=None):
+        if expected_target is None:
+            expected_target = self._patch_job_target()
+        def run():
+            with self._patch_lock:
+                if self._patch_job_target() != expected_target:
+                    self.q.put(("log", ("[state] Target changed before the queued action. Retry on the current target.", "warn")))
+                    if on_cancel is not None:
+                        on_cancel()
+                    return
+                operation(*args)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _card_is_current(self, card):
+        return self.cards.get(card.path) is card and self.patches.get(card.path) is card.rp
+
     def card_clicked(self, card):
         if not self._connected:
             self.log_msg(self.tr.t("log_not_conn"), "warn")
             return
         if card.state == St.LOAD:
             return
-        if card.state == St.ON:
-            threading.Thread(target=self._do_deactivate, args=(card,), daemon=True).start()
+        if card.state == St.ON or card.path in self.applied:
+            self._start_patch_job(self._do_deactivate, card)
         else:
-            threading.Thread(target=self._do_activate, args=(card,), daemon=True).start()
+            self._start_patch_job(self._do_activate, card)
 
-    def _do_activate(self, card):
-        with self._patch_lock:
-            self.q.put(("card_state", (card, St.LOAD, None)))
-            try:
-                rp = card.rp
-                if not rp.origin_source:
-                    self.q.put(("log", (self.tr.t("log_patch_nohook", name=rp.name), "info")))
-                    self.q.put(("card_state", (card, St.OFF, None)))
-                    return
-                hook = self._hook(rp)
-                self._trainer_preflight(card)
-                typ = self.tr.t("type_cave") if is_cave_patch(rp) else self.tr.t("type_patch")
+    def _do_activate(self, card, activate_masters=True):
+        try:
+            with self._journal_session():
+                self.q.put(("card_state", (card, St.LOAD, None)))
+                try:
+                    if not self._card_is_current(card):
+                        raise RuntimeError("The patch has been closed.")
+                    self._recover_native_entries()
+                    rp = card.rp
+                    if any(st.get("recovery_required") for st in self.applied.values()):
+                        raise RuntimeError("Resolve the patch requiring recovery before activating another patch.")
+                    if rp.native:
+                        from native_runtime import active_state, verify_state
+                        existing = active_state(self.backend, rp)
+                        if existing is not None:
+                            self.applied[card.path] = existing
+                            verify_state(self.backend, rp, existing)
+                            if existing.get("recovery_required"):
+                                raise RuntimeError("Restore this patch before activating it again.")
+                            self.q.put(("card_state", (card, St.ON, existing.get("cave_addr"))))
+                            return
+                    if not rp.origin_source and not rp.native:
+                        self.q.put(("log", (self.tr.t("log_patch_nohook", name=rp.name), "info")))
+                        self.q.put(("card_state", (card, St.OFF, None)))
+                        return
+                    if activate_masters:
+                        self._activate_native_masters(card)
+                    hook = self._hook(rp) if rp.origin_source else self.IMAGE_BASE
+                    self._trainer_preflight(card)
+                    typ = self.tr.t("type_cave") if is_cave_patch(rp) else self.tr.t("type_patch")
 
-                patched, cave0, _t = detect_patched(self.backend, rp, hook)
-                if patched:                          # schon aktiv: NICHT erneut patchen
-                    self.applied[card.path] = self._make_state(card.path, rp, hook, cave0)
+                    patched, cave0, _t = (False, None, "") if rp.native else detect_patched(self.backend, rp, hook)
+                    if patched:                          # schon aktiv: NICHT erneut patchen
+                        self.applied[card.path] = self._make_state(card.path, rp, hook, cave0)
+                        self.wanted.add(card.path)
+                        self._save_state()
+                        self.q.put(("log", (self.tr.t("log_skip_active", name=rp.name), "warn")))
+                        self.q.put(("card_state", (card, St.ON, cave0)))
+                        return
+
+                    self.q.put(("log", (self.tr.t("log_activate", name=rp.name, typ=typ,
+                                                  hook=f"{hook:#x}"), "head")))
+                    if rp.native:
+                        state = apply_patch(self.backend, rp, hook,
+                                            persist=lambda state: self._persist_native_state(card.path, state))
+                    else:
+                        state = apply_patch(self.backend, rp, hook)
+                    self.applied[card.path] = state
                     self.wanted.add(card.path)
-                    self._save_state()
-                    self.q.put(("log", (self.tr.t("log_skip_active", name=rp.name), "warn")))
-                    self.q.put(("card_state", (card, St.ON, cave0)))
-                    return
+                    if not rp.native:
+                        self._save_state()
+                    cave = state.get("cave_addr")
+                    info = f"cave={cave:#x}" if cave else f"size={state.get('size', 0)}"
+                    self.q.put(("log", (self.tr.t("log_activated", name=rp.name, info=info), "ok")))
+                    self.q.put(("card_state", (card, St.ON, cave)))
+                    self.notifier.cheat(True, rp.name)
 
-                self.q.put(("log", (self.tr.t("log_activate", name=rp.name, typ=typ,
-                                              hook=f"{hook:#x}"), "head")))
-                state = apply_patch(self.backend, rp, hook)
-                self.applied[card.path] = state
-                self.wanted.add(card.path)
-                self._save_state()
-                cave = state.get("cave_addr")
-                info = f"cave={cave:#x}" if cave else f"size={state.get('size', 0)}"
-                self.q.put(("log", (self.tr.t("log_activated", name=rp.name, info=info), "ok")))
-                self.q.put(("card_state", (card, St.ON, cave)))
-                self.notifier.cheat(True, rp.name)
-
-            except Exception as e:
-                self.q.put(("log", (self.tr.t("log_error", name=card.rp.name, err=e), "err")))
-                self.q.put(("card_state", (card, St.ERROR, None)))
+                except Exception as e:
+                    if getattr(e, "state", None):
+                        if getattr(e, "restore_confirmed", False):
+                            self.applied.pop(card.path, None)
+                            self._saved_entries.pop(card.path, None)
+                            self.wanted.discard(card.path)
+                        else:
+                            self.applied[card.path] = e.state
+                            self.wanted.add(card.path)
+                        try:
+                            self._save_state()
+                        except Exception as save_error:
+                            self.q.put(("log", (f"[state] {save_error}", "err")))
+                    self.q.put(("log", (self.tr.t("log_error", name=card.rp.name, err=e), "err")))
+                    self.q.put(("card_state", (card, St.ERROR, None)))
+        except Exception as error:
+            self.q.put(("log", (f"[state] {error}", "err")))
+            self.q.put(("card_state", (card, St.ERROR, None)))
 
     def _do_deactivate(self, card):
-        with self._patch_lock:
-            self.q.put(("card_state", (card, St.LOAD, None)))
-            try:
-                rp = card.rp
-                state = self.applied.get(card.path)
-                if state is None:                    # z.B. nach Neustart von ReaperPy
-                    hook = self._hook(rp)
-                    patched, cave, _t = detect_patched(self.backend, rp, hook)
-                    if patched:
-                        state = self._make_state(card.path, rp, hook, cave)
-                if state is not None:
-                    deactivate_patch(self.backend, rp, state)
-                self.applied.pop(card.path, None)
-                self.wanted.discard(card.path)
-                self._save_state()
-                self.q.put(("log", (self.tr.t("log_deactivated", name=rp.name), "ok")))
-                self.q.put(("card_state", (card, St.OFF, None)))
-                self.notifier.cheat(False, rp.name)
+        try:
+            with self._journal_session():
+                self.q.put(("card_state", (card, St.LOAD, None)))
+                try:
+                    if not self._card_is_current(card):
+                        raise RuntimeError("The patch has been closed.")
+                    self._recover_native_entries()
+                    rp = card.rp
+                    state = self.applied.get(card.path)
+                    if state is None and not rp.native:
+                        hook = self._hook(rp)
+                        patched, cave, _t = detect_patched(self.backend, rp, hook)
+                        if patched:
+                            state = self._make_state(card.path, rp, hook, cave)
+                    if state is not None:
+                        deactivate_patch(self.backend, rp, state,
+                                         persist=lambda updated: self._persist_native_state(card.path, updated))
+                    self.applied.pop(card.path, None)
+                    self._saved_entries.pop(card.path, None)
+                    self.wanted.discard(card.path)
+                    self._save_state()
+                    self.q.put(("log", (self.tr.t("log_deactivated", name=rp.name), "ok")))
+                    self.q.put(("card_state", (card, St.OFF, None)))
+                    self.notifier.cheat(False, rp.name)
 
-            except Exception as e:
-                self.q.put(("log", (self.tr.t("log_error", name=card.rp.name, err=e), "err")))
-                self.q.put(("card_state", (card, St.ERROR, None)))
+                except Exception as e:
+                    if getattr(e, "state", None):
+                        self.applied[card.path] = e.state
+                        try:
+                            self._save_state()
+                        except Exception as save_error:
+                            self.q.put(("log", (f"[state] {save_error}", "err")))
+                    self.q.put(("log", (self.tr.t("log_error", name=card.rp.name, err=e), "err")))
+                    self.q.put(("card_state", (card, St.ERROR, None)))
+        except Exception as error:
+            self.q.put(("log", (f"[state] {error}", "err")))
+            self.q.put(("card_state", (card, St.ERROR, None)))
+
+    def _activate_native_masters(self, card):
+        if not card.rp.native:
+            return
+        from native_runtime import active_state, scope, verify_state
+        masters = [self.cards[path] for path in self.patches if path in self.cards
+                   and self.cards[path].rp.native
+                   and scope(self.cards[path].rp) == scope(card.rp)
+                   and self.cards[path].rp.raw.get("isMasterCode")
+                   and not self.cards[path].rp.raw.get("isIgnored")]
+        if card.rp.file_type != "shnext":
+            masters.sort(key=lambda c: c.rp.raw.get("index", 0))
+        if card in masters:
+            masters = masters[:masters.index(card)]
+        for master in masters:
+            if master.path not in self.applied:
+                self._do_activate(master, activate_masters=False)
+            state = active_state(self.backend, master.rp)
+            if state is None or state.get("recovery_required") or self.applied.get(master.path) is not state:
+                raise RuntimeError(f"Master patch needs a healthy active state: {master.rp.name}")
+            try:
+                verify_state(self.backend, master.rp, state)
+            except Exception:
+                self.q.put(("card_state", (master, St.ERROR, None)))
+                self._save_state()
+                raise
+
+    def variable_action(self, card, label, value=None, read=False):
+        controls = card.controls
+        if controls.rows[label]["busy"]:
+            return
+        controls.set_busy(label, True)
+
+        revision = controls.rows[label]["revision"]
+        def operation():
+            try:
+                from patch_engine import read_variable, write_variable
+                from native_values import encode_value
+                with self._journal_session() if self._connected else nullcontext():
+                    try:
+                        rp = card.rp
+                        if not self._card_is_current(card):
+                            raise RuntimeError("The patch has been closed.")
+                        if self._connected:
+                            self._recover_native_entries()
+                        variable = next(v for v in rp.raw["Variables"] if v["label"] == label)
+                        state = self.applied.get(card.path)
+                        if read:
+                            if not self._connected or state is None:
+                                raise RuntimeError("Activate the patch before reading a value.")
+                            result = read_variable(self.backend, rp, state, label)
+                        else:
+                            if (variable.get("editor") or {}).get("editType") == 2 and state is None:
+                                raise RuntimeError("Activate the patch before setting a Reader value.")
+                            from reapatch import resolve_dictionary
+                            typ = (variable.get("editor") or {}).get("varType", variable["type"]) if (variable.get("editor") or {}).get("editType") == 2 else variable["type"]
+                            encode_value(typ, value, default=variable.get("defaultValue"), option=resolve_dictionary(rp, variable))
+                            if state is not None:
+                                if not self._connected:
+                                    raise RuntimeError("Reconnect before changing an active patch.")
+                                result = write_variable(self.backend, rp, state, label, value,
+                                                        persist=lambda updated: self._persist_native_state(card.path, updated))
+                                if result is None:
+                                    result = value
+                            else:
+                                rp.var_values[label] = value
+                                result = value
+                        self.q.put(("variable_result", (card, label, result, "", state is None, revision)))
+                    except Exception as error:
+                        if getattr(error, "state", None):
+                            self.applied[card.path] = error.state
+                            try:
+                                self._save_state()
+                            except Exception as save_error:
+                                self.q.put(("log", (f"[state] {save_error}", "err")))
+                            self.q.put(("card_state", (card, St.ERROR, None)))
+                        raise
+            except Exception as error:
+                self.q.put(("variable_result", (card, label, None, str(error), False, revision)))
+        self._start_patch_job(operation, on_cancel=lambda: self.q.put((
+            "variable_result", (card, label, None, "Target changed before the queued action.", False, revision))))
+
+    def _refresh_readers(self):
+        if self._connected:
+            pending = [(card, label) for card in self.cards.values()
+                       if card.path in self.applied and card.winfo_ismapped()
+                       for label, row in card.controls.rows.items()
+                       if (row["variable"].get("editor") or {}).get("editType") == 2 and not row["busy"]
+                       and row["widget"].focus_get() is not row["widget"]]
+            for card, label in pending:
+                self.variable_action(card, label, read=True)
+        self.root.after(1000, self._refresh_readers)
+
+    def open_native_editor(self, path=None, new=False, open_file=False):
+        if self.applied:
+            messagebox.showerror(self.tr.t("dlg_error"),
+                                 "Deactivate the current patches before editing their definitions.", parent=self.root)
+            return
+        if open_file:
+            path = filedialog.askopenfilename(parent=self.root, title="Open project",
+                                              filetypes=[("Phoenix project", "*.ProjReap"), ("Reaper patch", "*.ReapPatch")])
+            if not path:
+                return
+        try:
+            selected = self.patches.get(path)
+            packaged = selected is not None and selected.file_type == "shnext"
+            standalone = not self.PATCH_DIR and getattr(self, "_trainer_profile", None)
+            if not new and not open_file and (packaged or standalone):
+                ordinal = (selected.entry_ordinal if packaged else
+                           next((i for i, key in enumerate(self.patches) if key == path), None))
+                if packaged and getattr(selected, "package_digest", None):
+                    current = ReapPatch.load_many(selected.path)
+                    if current[0].package_digest != selected.package_digest:
+                        raise RuntimeError("The trainer changed outside ReaperPy. Reload it before editing.")
+                if packaged and not standalone:
+                    loaded = current if packaged and getattr(selected, "package_digest", None) else ReapPatch.load_many(selected.path)
+                    profile = dict(loaded[0].trainer_metadata, patchEntries=[rp.raw for rp in loaded],
+                                   dictionarys=loaded[0].dictionaries)
+                    project = self.save_trainer_as_project(profile)
+                else:
+                    project = self.save_trainer_as_project()
+                if project is None:
+                    return
+                path = str(project.patch_paths[ordinal]) if ordinal is not None else str(project.path)
+            from studio_editor import open_editor
+            return open_editor(self, path=path, new=new)
+        except Exception as error:
+            messagebox.showerror(self.tr.t("dlg_error"), str(error), parent=self.root)
+
+    def native_project_saved(self, project):
+        patches_dir = str(project.root / "Patches")
+        name = project.metadata.get("name") or project.root.name
+        self.cfg.setdefault("projects", {}).setdefault(patches_dir, {})["name"] = name
+        projects.save_config(self.cfg)
+        self.reload_projects()
+        return self.select_project_by_path(patches_dir)
+
+    def save_trainer_as_project(self, profile=None):
+        profile = profile if profile is not None else getattr(self, "_trainer_profile", None)
+        if not profile:
+            messagebox.showinfo("Project", "Open an original Reaper trainer first.", parent=self.root)
+            return None
+        if self.applied:
+            messagebox.showerror(self.tr.t("dlg_error"),
+                                 "Deactivate the current patches before saving the trainer as a project.", parent=self.root)
+            return None
+        folder = filedialog.askdirectory(parent=self.root, title="Save trainer as project")
+        if not folder:
+            return None
+        try:
+            from native_project import Project
+            project = Project.from_trainer(profile, folder)
+            if not self.native_project_saved(project):
+                return None
+            self._trainer_profile = None
+            return project
+        except Exception as error:
+            messagebox.showerror(self.tr.t("dlg_error"), str(error), parent=self.root)
+            return None
+
+    @_patch_locked
+    def open_native_trainer(self):
+        path = filedialog.askopenfilename(parent=self.root, title="Open original Reaper trainer",
+                                          filetypes=[("Reaper trainer", "*.ShnExt")])
+        if not path:
+            return
+        try:
+            loaded = ReapPatch.load_many(path)
+            if self.applied:
+                raise ValueError("Deactivate the current patches before opening another trainer.")
+        except Exception as error:
+            messagebox.showerror(self.tr.t("dlg_error"), str(error), parent=self.root)
+            return
+        try:
+            self.current_project = loaded[0].trainer_metadata.get("Game") or os.path.basename(path)
+            self.project_var.set("")
+            self._trainer_profile = dict(loaded[0].trainer_metadata, patchEntries=[rp.raw for rp in loaded],
+                                         dictionarys=loaded[0].dictionaries)
+            self.native_project = None
+            self._select_process(loaded[0].trainer_metadata.get("ProcessName") or "eboot.bin")
+            self.PATCH_DIR = None
+            self._trainer_path = os.path.abspath(path)
+            self.patches = {f"{path}::{ordinal}": rp for ordinal, rp in enumerate(loaded)}
+            self.applied.clear()
+            self.wanted.clear()
+            self._load_state()
+            self.gp = None
+            self._refresh_group_values()
+            self._refresh_title()
+            self._rebuild_cards()
+            if self._connected:
+                threading.Thread(target=self._sync_all, daemon=True).start()
+        except Exception as error:
+            self._project_open_failed(error)
 
     def show_info(self, rp):
         InfoDialog(self.root, rp, self.IMAGE_BASE, self.tr)
@@ -1620,6 +2152,9 @@ class App:
     def _run_bulk(self, cards, fn):
         n = len(cards)
         if not n:
+            return
+        if any(not self._card_is_current(card) for card in cards):
+            self.q.put(("log", ("[project] The selected patches changed before the queued action.", "warn")))
             return
         self.notifier.bulk_begin()                  # Sammelaktion: eine Zusammenfassung statt n Meldungen
         try:
@@ -1634,30 +2169,38 @@ class App:
     def activate_all(self):
         if not self._connected:
             self.log_msg(self.tr.t("log_not_conn"), "warn"); return
-        threading.Thread(target=self._do_all_on, daemon=True).start()
+        self._start_patch_job(self._run_bulk, self._bulk_cards(True), self._do_activate)
 
-    def _do_all_on(self):
-        cards = [c for c in self.cards.values() if c.state in (St.OFF, St.ERROR)]
-        self._run_bulk(cards, self._do_activate)
+    def _bulk_cards(self, enabling):
+        candidates = [self.cards[p] for p in self.patches if p in self.cards]
+        if enabling:
+            selected = (card for card in candidates if card.state in (St.OFF, St.ERROR))
+        else:
+            selected = (card for card in candidates if card.state == St.ON or card.path in self.applied)
+        cards = sorted(selected,
+                       key=lambda c: (not c.rp.raw.get("isMasterCode", False),
+                                      c.rp.entry_ordinal if c.rp.file_type == "shnext" else c.rp.raw.get("index", 0)))
+        return cards if enabling else list(reversed(cards))
 
     def activate_paths(self, paths):
         """Bestimmte Patches (z.B. aus einer Sitzung) einschalten."""
         if not self._connected:
             self.log_msg(self.tr.t("log_not_conn"), "warn"); return
         cards = [self.cards[p] for p in paths if p in self.cards and self.cards[p].state != St.ON]
-        threading.Thread(target=self._run_bulk, args=(cards, self._do_activate), daemon=True).start()
+        self._start_patch_job(self._run_bulk, cards, self._do_activate)
 
     def deactivate_all(self):
         if not self._connected:
             self.log_msg(self.tr.t("log_not_conn"), "warn"); return
+        target = self._patch_job_target()
+        cards = self._bulk_cards(False)
         if not messagebox.askyesno(self.tr.t("dlg_deact_all"),
                                    self.tr.t("dlg_deact_all_q", n=len(self.applied))):
             return
-        threading.Thread(target=self._do_all_off, daemon=True).start()
+        self._start_patch_job(self._do_all_off, cards, expected_target=target)
 
-    def _do_all_off(self):
-        cards = [c for c in self.cards.values() if c.state == St.ON]
-        self._run_bulk(cards, self._do_deactivate)
+    def _do_all_off(self, cards=None):
+        self._run_bulk(self._bulk_cards(False) if cards is None else cards, self._do_deactivate)
 
     # ------------------------------------------------------------------
     # Status-Scan / Abgleich
@@ -1674,9 +2217,12 @@ class App:
     def _sync_all(self, verbose=False):
         """Liest für jeden Patch, ob er im Speicher gepatcht ist, und passt Karten/Zustand an."""
         active = 0
-        with self._patch_lock:
+        with self._journal_session():
+            active = self._recover_native_entries()
             items = list(self.patches.items())
             for i, (path, rp) in enumerate(items):
+                if rp.native:
+                    continue
                 if not rp.origin_source:
                     continue
                 try:
@@ -1696,11 +2242,15 @@ class App:
                         self.q.put(("log", (self.tr.t("log_scan_active", name=rp.name, typ=typ), "ok")))
                 else:
                     self.applied.pop(path, None)
+                    self._saved_entries.pop(path, None)
                     if card and card.state != St.OFF:
                         self.q.put(("card_state", (card, St.OFF, None)))
                     if verbose:
                         self.q.put(("log", (self.tr.t("log_scan_inactive", name=rp.name), "info")))
-            self._save_state()
+            try:
+                self._save_state()
+            except Exception as error:
+                self.q.put(("log", (f"[state] {error}", "err")))
         if not verbose and active:
             self.q.put(("log", (self.tr.t("log_sync", n=active), "info")))
         return active
@@ -1734,7 +2284,8 @@ class App:
                 if not auto:
                     return
                 try:
-                    be.connect()                                # Payload wieder da?
+                    with self._patch_lock:
+                        be.connect()                            # Payload wieder da?
                 except Exception:
                     return                                      # nächster Tick
                 alive = True                                    # weiter mit PID-Prüfung
@@ -1866,6 +2417,7 @@ class App:
             return
         self.q.put(("codes", det))
 
+    @_patch_locked
     def _apply_codes(self, det):
         """UI-Thread: Codes des erkannten Spiels laden oder die Liste leeren."""
         import autocodes
@@ -1878,15 +2430,7 @@ class App:
                 self.log_msg(self.tr.t("log_codes_loaded", game=game, n=len(self.patches)), "ok")
                 self._check_version(det)
         elif action == "clear":
-            self.current_project = None
-            self.PATCH_DIR = ""
-            self.project_var.set("")
-            self.patches.clear()
-            self.applied.clear()
-            self.wanted = set()
-            self._rebuild_cards()
-            self._update_count()
-            self._refresh_title()
+            self._clear_project_view()
             self.log_msg(self.tr.t("log_codes_none", game=game), "info")
         else:
             self.log_msg(self.tr.t("log_codes_keep", game=game), "info")
@@ -1895,6 +2439,11 @@ class App:
         """Nichts ist mehr gepatcht (Spiel beendet / Verbindung weg): Karten zurück auf AUS.
         Die Merkliste `wanted` bleibt für die Wiederherstellung erhalten."""
         with self._patch_lock:
+            self._target_generation = getattr(self, "_target_generation", 0) + 1
+            # The transport may survive a game exit and the next game may reuse its PID.
+            self.backend._native_states = {}
+            self.backend._native_owned = set()
+            self._journal_view = None
             self.applied.clear()
         self.q.put(("game_info_clear", None))
         for card in list(self.cards.values()):
@@ -1920,21 +2469,28 @@ class App:
 
     def _adopt_game(self, pid):
         be = self.backend
-        old = be.pid
-        be.adopt_pid(pid)
-        AOB.clear_cache()
+        with self._patch_lock:
+            old = be.pid
+            be.adopt_pid(pid)
+            self._connected = False
+            self._forget_active()
+            client = be.client
+            AOB.clear_cache()
         if old != pid:
             self.q.put(("log", (self.tr.t("log_watch_pid", old=old, new=pid), "accent")))
             self.q.put(("status", self.tr.t("status_waiting_game")))
             self._wait_game_ready()
-        self._connected = True
-        self._lost_notified = False
-        self.q.put(("status", self.tr.t("status_reconnected", pid=pid)))
-        self.notifier.connected(pid)
-        self.q.put(("game_changed", None))
-        self._detect_codes()
-        self._sync_all()                                        # was ist (noch) gepatcht?
-        self._restore_applied()
+        with self._patch_lock:
+            if be.client is not client or be.pid != pid:
+                return
+            self._connected = True
+            self._lost_notified = False
+            self.q.put(("status", self.tr.t("status_reconnected", pid=pid)))
+            self.notifier.connected(pid)
+            self.q.put(("game_changed", None))
+            self._detect_codes()
+            self._sync_all()
+            self._restore_applied()
 
     def _restore_applied(self):
         """Merkt sich der Anwender Patches (wanted), die jetzt nicht aktiv sind, werden sie wieder
@@ -1971,10 +2527,21 @@ class App:
                 elif kind == "card_state":
                     card, st, cave = val
                     if card.winfo_exists():
+                        previous = card.state
                         card.set_state(st, cave)
                         if st == St.LOAD:
                             card.start_spinner()
+                        elif st == St.ON and previous != St.ON:
+                            for label, row in card.controls.rows.items():
+                                if not row["busy"]:
+                                    self.variable_action(card, label, read=True)
                     self._update_count()
+                elif kind == "variable_result":
+                    card, label, value, error, stored, revision = val
+                    if card.winfo_exists():
+                        card.controls.result(label, value, error, stored, revision)
+                    if error:
+                        self.log_msg(f"[variable] {card.rp.name}/{label}: {error}", "err")
                 elif kind == "progress":
                     self._progress(*val)
                 elif kind == "progress_done":
