@@ -523,40 +523,6 @@ class ProjectTests(unittest.TestCase):
         PE.apply_patch(be, gold, img.BASE + gold.origin_source[0])          # darf nicht werfen
         self.assertEqual(img.read(self.p.flag_addr, 1), b"\x00")
 
-    def test_goldhen_export_of_the_project(self):
-        """Der vorhandene GoldHEN-Export versteht die Dateien (BASIS + Eintraege als Checkboxen)."""
-        import export_goldhen as E
-        import reapatch
-        T.write_project(self.dir, self.p, "X")
-        img = self.img
-
-        class Backend:
-            pid = 1
-
-            def read(self, a, n):
-                return img.read(a, n)
-
-            def get_maps(self, force=False):
-                return img.maps
-
-            def assemble(self, *_a, **_k):
-                raise AssertionError("kein Assembler noetig")
-
-        pats = [reapatch.ReapPatch.load(os.path.join(self.dir, f)) for f in sorted(os.listdir(self.dir))
-                if f.endswith(".reapproj")]
-        mods, report = E.build_mods(Backend(), pats, img.BASE, log=lambda _m: None)
-        self.assertEqual([r["status"] for r in report], ["ok"] * 4, report)
-        self.assertEqual(len(mods), 5)                      # BASIS ist in "1/2 Cave" und "2/2 Haken" geteilt
-        cave_mod = next(m for m in mods if m["name"].startswith("00a"))
-        hook_mod = next(m for m in mods if m["name"].startswith("00b"))
-        self.assertGreaterEqual(len(cave_mod["memory"]), 1)
-        self.assertTrue(all(len(e["on"]) // 2 <= E.MAX_ENTRY for e in cave_mod["memory"]))
-        self.assertTrue(all(e["off"] != e["on"] for e in cave_mod["memory"]))   # etaHEN blendet Schalter mit on == off aus
-        self.assertEqual(len(hook_mod["memory"]), 1)
-        self.assertEqual(hook_mod["memory"][0]["on"], struct.pack("<Q", self.p.cave).hex().upper())
-        gold = next(m for m in mods if "Gold" in m["name"])
-        self.assertEqual(gold["memory"], [{"offset": f"{self.p.flag_addr - img.BASE:X}", "on": "01", "off": "00"}])
-
     def test_spec_roundtrip_merge_and_rewrite_removes_stale_files(self):
         T.write_project(self.dir, self.p, "X", game="G", title_id="PPSA20946")
         old = T.load_options(self.dir)

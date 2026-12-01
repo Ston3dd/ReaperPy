@@ -1,18 +1,17 @@
-# Export für GoldHEN und etaHEN
+# Export für den Reaper-v1-Client
 
-Du kannst deine Cheats aus ReaperPy herausnehmen und im Cheat-Menü von GoldHEN oder etaHEN benutzen.
+Du kannst deine Cheats aus ReaperPy herausnehmen und als originalen Reaper-v1-Trainer benutzen. Der Export funktioniert offline.
 
 ## Formate
-- `.json` - das GoldHEN-Cheat-Format.
-- `.shn` - SHN-XML. Nur An / Aus: Knöpfe werden als Schalter exportiert.
-- `.mc4` - SHN, verschlüsselt, mit dem Dateinamen `TITELID_VERSION.mc4`.
+- `.ShnExt` - das Exportformat des originalen Reaper-v1-Trainers.
+- `.json`-, `.shn`- und `.mc4`-Cheat-Dateien kannst du weiterhin in Patches **importieren**.
 
 ## Exportieren
 1. Öffne dein Projekt im Hauptfenster und schalte ein, was du exportieren willst.
-2. Drücke **GOLDHEN-JSON** und wähle das Format.
+2. Drücke **SHNEXT EXPORT**.
 3. Nutze **TITEL-ID/VERSION VOM SPIEL**, damit beide Werte aus dem laufenden Spiel kommen.
 
-Titel-ID und Version müssen zum Spiel passen. Der Export kennt nur Mods in Section 0 der GoldHEN-JSON; andere Sections werden übersprungen, nicht halb importiert. Du kannst solche Dateien auch **importieren**.
+Titel-ID und Version müssen zum Spiel passen. Beim Import von `.json`-, `.shn`- oder `.mc4`-Dateien werden Mods in anderen Sections als 0 übersprungen, nicht halb importiert.
 
 ## Release-Karte: das Bild zum Release
 Beim Export entsteht auf Wunsch gleich eine **Release-Karte** (PNG, 1920×1080) neben der Cheat-Datei: Spielname, Titel-ID, Version, alle Cheats mit römischen Nummern und die Anzahl im Siegel. Der Haken **Release-Karte (PNG) mit erstellen** steht im Export-Dialog und ist standardmäßig an.
@@ -21,14 +20,10 @@ Beim Export entsteht auf Wunsch gleich eine **Release-Karte** (PNG, 1920×1080) 
 - **Autor:** Die Credits aus dem Export stehen unten links.
 - **NUR KARTE ...** macht die Karte ohne Konsole, mit den Namen der markierten Patches.
 
-Auf der Kommandozeile: `python export_goldhen.py ... --card` (optional `--art`, `--accent`, `--lang`).
+Auf der Kommandozeile: `python export_shnext.py ... --card` (optional `--art`, `--accent`, `--lang`).
 
 ## Auf die Konsole bringen
-Kopiere die Datei auf die Konsole:
-- GoldHEN: `/user/data/GoldHEN/cheats/json/`
-- etaHEN: `/data/etaHEN/cheats/json/`
-
-Starte dann das Spiel und öffne das Cheat-Menü.
+Lade die `.ShnExt`-Datei in deinem Reaper-v1-Client und starte dann das Spiel.
 
 ## Item-Trainer
 Ein Item-Trainer wird als mehrere Schalter exportiert. Schalte sie in dieser Reihenfolge ein:

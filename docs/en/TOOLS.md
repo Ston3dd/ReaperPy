@@ -12,7 +12,7 @@ Every tab explained: cheat searcher, patches, debugger, memory, cheat menu.
   copy name, show the patch file in its folder (right-click menu).
 - **FOLDER / LIBRARY** - open a project folder or pick a game from your patch library. Codes are found automatically by
   title ID when you connect.
-- **GOLDHEN-JSON** - export your patches as cheat files (`.json` / `.shn` / `.mc4`), or import such files.
+- **SHNEXT EXPORT** - export your patches as an original Reaper v1 trainer (`.ShnExt`), offline. Import of `.json` / `.shn` / `.mc4` cheat files is still possible from the export dialog.
 - **CONNECT** - connects to the payload, with a watchdog that reconnects when the console drops (optional). A notification on the PS5 confirms the connection.
 - **DE / EN** - language switch (also switches all tool tabs).
 - **Notes per game** - free text that is shown again when you open the same game.

@@ -133,7 +133,7 @@ the registers when it stops, **STEP** / **STEP OVER** / **STEP OUT**, **CONTINUE
   copy name, show the patch file in its folder (right-click menu).
 - **FOLDER / LIBRARY** - open a project folder or pick a game from your patch library. Codes are found automatically by
   title ID when you connect.
-- **GOLDHEN-JSON** - export your patches as cheat files (`.json` / `.shn` / `.mc4`), or import such files.
+- **SHNEXT EXPORT** - export your patches as an original Reaper v1 trainer (`.ShnExt`), offline. Import of `.json` / `.shn` / `.mc4` cheat files is still possible from the export dialog.
 - **CONNECT** - connects to the payload, with a watchdog that reconnects when the console drops (optional). A notification on the PS5 confirms the connection.
 - **DE / EN** - language switch (also switches all tool tabs).
 - **Notes per game** - free text that is shown again when you open the same game.
@@ -497,7 +497,7 @@ and 3.12, Windows with 3.12, with Keystone and Capstone installed); `ruff` runs 
 | `ps5_notify.py` | Notifications on the PS5 screen (connect, cheats, debugger) |
 | `scanner.py`, `pointerscan.py`, `ptrscan_server.py` | Scanner and pointer scan |
 | `debugger.py`, `unwind.py` | Debug session, stack unwinder |
-| `patch_engine.py`, `reapatch.py`, `cave_trainer.py`, `export_goldhen.py`, `cheatfmt.py` | Patches, caves, trainers and export |
+| `patch_engine.py`, `reapatch.py`, `cave_trainer.py`, `export_shnext.py`, `shnext_fmt.py`, `cheatfmt.py` | Patches, caves, trainers and export |
 | `ue_*.py`, `uesdk.py`, `uecheat.py`, `cheatmenu.py` | Unreal Engine support and the cheat menu logic (`ue_items.py`: rating of tables and functions, items, amount limits, inventory expansion) |
 | `item_check.py` | Tests for items: pre-check (read only), live test with a short cave, give-now and expansion through the cave |
 | `il2cpp_dump.py`, `tools_unity_gui.py` | Unity (IL2CPP) support: Il2CppDumper output, live instances, method patches |

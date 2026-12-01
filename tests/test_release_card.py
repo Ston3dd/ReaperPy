@@ -1,4 +1,4 @@
-"""Tests: Release-Karte (release_card.py) und ihre Anbindung an den Export (export_goldhen)."""
+"""Tests: Release-Karte (release_card.py) und ihre Anbindung an den Export (export_shnext)."""
 import json
 import os
 import sys
@@ -131,26 +131,36 @@ class ExportHook(unittest.TestCase):
             out, msg = R.card_for_export(DOC, os.path.join(d, "kein", "Ordner", "x.json"), [d], art_path=d)
             self.assertTrue(out == "" or os.path.exists(out))
 
-    def test_export_dialog_writes_json_and_card_in_one_go(self):
-        import export_goldhen as E
+    PROFILE = {"Game": "Mein Spiel", "Cusa": "PPSA16096", "Version": "01.003.000", "ProcessName": "eboot.bin",
+               "Modder": ["Ich"], "patchEntries": [{"name": "Unendlich Leben"}]}
+
+    def _dialog(self, fake_export):
+        import export_shnext as E
         import queue
+        import shnext_fmt
+        orig = shnext_fmt.export
+        shnext_fmt.export = fake_export
+        Dlg = E._gui_dialog()
+        dlg = Dlg.__new__(Dlg)
+        dlg.q = queue.Queue()
+        return dlg, lambda: setattr(shnext_fmt, "export", orig)
+
+    def _fake_export(self, patches, path, *a, **k):
+        with open(path, "wb") as f:
+            f.write(b"x")
+        return dict(self.PROFILE)
+
+    def test_export_dialog_writes_trainer_and_card_in_one_go(self):
         with tempfile.TemporaryDirectory() as d:
             cover(os.path.join(d, "PPSA16096.png"))
-            mods = [{"name": "Unendlich Leben", "type": "checkbox",
-                     "memory": [{"offset": "751BF8", "on": "9090", "off": "FF4B"}]}]
-            orig = E.build_mods
-            E.build_mods = lambda *a, **k: (mods, [])
+            dlg, restore = self._dialog(self._fake_export)
             try:
-                dlg = E.ExportDialog.__new__(E.ExportDialog) if False else None
-                Dlg = E._gui_dialog()
-                dlg = Dlg.__new__(Dlg)
-                dlg.q = queue.Queue()
-                path = os.path.join(d, "PPSA16096_01.003.000.json")
+                path = os.path.join(d, "PPSA16096_01.003.000.ShnExt")
                 card = {"art": "", "accent": None, "lang": "de", "dirs": [d]}
-                dlg._work(None, [], 0x400000, path, "Mein Spiel", "PPSA16096", "01.003.000", "eboot.bin", ["Ich"],
-                          0x400000, "json", card)
+                dlg._work([], 0x400000, path, "Mein Spiel", "PPSA16096", "01.003.000", "eboot.bin", ["Ich"],
+                          None, None, card, None)
             finally:
-                E.build_mods = orig
+                restore()
             logs = []
             while not dlg.q.empty():
                 logs.append(dlg.q.get())
@@ -162,21 +172,14 @@ class ExportHook(unittest.TestCase):
                 self.assertEqual(im.size, (1920, 1080))
 
     def test_export_without_card_option_writes_no_png(self):
-        import export_goldhen as E
-        import queue
         with tempfile.TemporaryDirectory() as d:
-            mods = [{"name": "X", "type": "checkbox", "memory": [{"offset": "751BF8", "on": "9090", "off": "FF4B"}]}]
-            orig = E.build_mods
-            E.build_mods = lambda *a, **k: (mods, [])
+            dlg, restore = self._dialog(self._fake_export)
             try:
-                Dlg = E._gui_dialog()
-                dlg = Dlg.__new__(Dlg)
-                dlg.q = queue.Queue()
-                dlg._work(None, [], 0x400000, os.path.join(d, "a.json"), "S", "PPSA16096", "01.003.000", "eboot.bin", [],
-                          0x400000, "json", None)
+                dlg._work([], 0x400000, os.path.join(d, "a.ShnExt"), "S", "PPSA16096", "01.003.000", "eboot.bin", [],
+                          None, None, None, None)
             finally:
-                E.build_mods = orig
-            self.assertEqual(sorted(os.listdir(d)), ["a.json"])
+                restore()
+            self.assertEqual(sorted(os.listdir(d)), ["a.ShnExt"])
 
 
 if __name__ == "__main__":

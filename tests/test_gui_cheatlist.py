@@ -136,7 +136,7 @@ class T(unittest.TestCase):
         card = types.SimpleNamespace(app=a, path="/p/Gold.reapproj", state=gui.St.OFF, rp=types.SimpleNamespace(name="Gold", author=""),
                                      lbl_vars=None, _click=None, _info=None, _copy_name=None, _show_file=None)
         labels = [i[0] for i in gui.CheatCard.menu_items(card) if i[0]]
-        self.assertEqual(labels, ["Aktivieren", "Info anzeigen", "★ Als Favorit markieren", "Gruppe setzen…", "Hotkey setzen…",
+        self.assertEqual(labels, ["Aktivieren", "Info anzeigen", "Patch bearbeiten", "★ Als Favorit markieren", "Gruppe setzen…", "Hotkey setzen…",
                                   "Namen kopieren", "Patch-Datei im Ordner zeigen"])
         a.gp.favorites.add("Gold.reapproj")
         a.gp.hotkeys["Gold.reapproj"] = "F5"

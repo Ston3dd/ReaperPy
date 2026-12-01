@@ -1,18 +1,17 @@
-# Export for GoldHEN and etaHEN
+# Export for the Reaper v1 client
 
-You can take your cheats out of ReaperPy and use them in the cheat menu of GoldHEN or etaHEN.
+You can take your cheats out of ReaperPy and use them as an original Reaper v1 trainer. The export works offline.
 
 ## Formats
-- `.json` - the GoldHEN cheat format.
-- `.shn` - SHN XML. On / off only: buttons are exported as switches.
-- `.mc4` - SHN, encrypted, with the file name `TITLEID_VERSION.mc4`.
+- `.ShnExt` - the export format of the original Reaper v1 trainer.
+- `.json`, `.shn` and `.mc4` cheat files can still be **imported** into patches.
 
 ## Export
 1. Open your project in the main window and switch on what you want to export.
-2. Press **GOLDHEN-JSON** and choose the format.
+2. Press **SHNEXT EXPORT**.
 3. Use **TITLE ID/VERSION FROM GAME** so both values come from the running game.
 
-The title ID and the version must match the game. The exporter only knows mods in section 0 of the GoldHEN JSON; other sections are skipped, not imported half. You can also **import** such files.
+The title ID and the version must match the game. When you import `.json`, `.shn` or `.mc4` files, mods in sections other than 0 are skipped, not imported half.
 
 ## Release card: the picture for your release
 On request, the export also creates a **release card** (PNG, 1920×1080) next to the cheat file: game name, title ID, version, all cheats with Roman numerals and the count in the seal. The checkbox **Also create a release card (PNG)** is in the export dialog and is on by default.
@@ -21,14 +20,10 @@ On request, the export also creates a **release card** (PNG, 1920×1080) next to
 - **Author:** The credits from the export appear at the bottom left.
 - **CARD ONLY ...** makes the card without a console, using the names of the selected patches.
 
-On the command line: `python export_goldhen.py ... --card` (optionally `--art`, `--accent`, `--lang`).
+On the command line: `python export_shnext.py ... --card` (optionally `--art`, `--accent`, `--lang`).
 
 ## Put it on the console
-Copy the file to the console:
-- GoldHEN: `/user/data/GoldHEN/cheats/json/`
-- etaHEN: `/data/etaHEN/cheats/json/`
-
-Then start the game and open the cheat menu.
+Load the `.ShnExt` file in your Reaper v1 client, then start the game.
 
 ## Item trainers
 An item trainer is exported as several switches. Switch them on in this order:
